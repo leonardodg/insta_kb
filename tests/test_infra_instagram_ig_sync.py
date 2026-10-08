@@ -100,6 +100,39 @@ def test_to_messages_engagement_metadata_defaults_to_none():
     assert msg["published_at"] is None
 
 
+def test_engagement_fields_extracts_all_metrics():
+    taken_at = datetime(2026, 1, 2, 3, 4, 5)
+    media = _media(
+        1,
+        like_count=LIKES_COUNT,
+        comment_count=COMMENTS_COUNT,
+        play_count=VIEWS_COUNT,
+        video_duration=DURATION_SECONDS,
+        taken_at=taken_at,
+    )
+    fields = ig_sync.engagement_fields(media)
+    assert fields["likes"] == LIKES_COUNT
+    assert fields["comment_count"] == COMMENTS_COUNT
+    assert fields["views"] == VIEWS_COUNT
+    assert fields["duration_seconds"] == DURATION_SECONDS
+    assert fields["published_at"] == taken_at.isoformat()
+    # `published_at_raw` é o datetime puro -- quem lê `dl` no mesmo processo
+    # (media_download.default_download) não precisa reparsear a string ISO.
+    assert fields["published_at_raw"] is taken_at
+
+
+def test_engagement_fields_defaults_to_none():
+    fields = ig_sync.engagement_fields(_media(1))
+    assert fields == {
+        "likes": None,
+        "comment_count": None,
+        "views": None,
+        "duration_seconds": None,
+        "published_at": None,
+        "published_at_raw": None,
+    }
+
+
 def test_to_messages_skips_missing_pk_or_unknown_type():
     items = [
         {"media": _media(None), "collection_name": None},

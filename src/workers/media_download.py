@@ -154,6 +154,20 @@ def default_download(message: dict[str, Any]) -> dict[str, Any]:
                     "filepath": filepaths[0],
                     "filepaths": filepaths,
                     "caption": legenda,
+                    # `media_info` já buscado acima pro download -- aproveita
+                    # pra alimentar o engajamento também, zero chamada nova.
+                    # Mesma extração de `ig_sync.to_messages`, mas aqui
+                    # `published_at` fica como `datetime` (de `published_at_raw`,
+                    # mesmo processo, não passou por JSON) -- `process_message`
+                    # decide por `isinstance` entre este caminho e o de `message`.
+                    **{
+                        k: v
+                        for k, v in ig_sync.engagement_fields(info).items()
+                        if k != "published_at"
+                    },
+                    "owner_username": getattr(
+                        getattr(info, "user", None), "username", None
+                    ),
                 }
         except Exception as e:
             logger.warning("instagrapi download failed for %s: %s", pk, e)

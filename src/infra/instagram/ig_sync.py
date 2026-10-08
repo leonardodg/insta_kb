@@ -306,6 +306,30 @@ def saved_posts_by_collection(client: Any, max_per_collection: int = 0):
         yield name, [{"media": m, "collection_name": name} for m in medias]
 
 
+def engagement_fields(media: Any) -> dict[str, Any]:
+    """Métricas de engajamento de um `Media` do instagrapi, prontas pra
+    mensagem/`dl` -- extraído de `to_messages` pra ser reaproveitado também
+    por `workers.media_download.default_download` (mesmo `media_info` já
+    buscado ali, nenhuma chamada nova).
+
+    `published_at` sai como string ISO (a mensagem da fila passa por JSON);
+    quem lê de `dl` direto (mesmo processo, sem fila) recebe o `datetime`
+    puro de `taken_at` em vez de reparsear a string -- ver `published_at_raw`.
+    """
+    # `play_count` é o padrão do instagrapi pra reels/vídeos; `view_count` é
+    # o fallback (IGTV/formatos antigos) -- nunca os dois juntos.
+    views = getattr(media, "play_count", None) or getattr(media, "view_count", None)
+    taken_at = getattr(media, "taken_at", None)
+    return {
+        "likes": getattr(media, "like_count", None),
+        "comment_count": getattr(media, "comment_count", None),
+        "views": views,
+        "duration_seconds": getattr(media, "video_duration", None),
+        "published_at": taken_at.isoformat() if taken_at else None,
+        "published_at_raw": taken_at,
+    }
+
+
 def to_messages(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Map saved-post entries (from saved_posts) to queue message dicts.
 
@@ -329,10 +353,8 @@ def to_messages(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         # the title-derived-from-summary fallback downstream.
         title = caption.splitlines()[0][:80] if caption else None
         user = getattr(m, "user", None)
-        # `play_count` é o padrão do instagrapi pra reels/vídeos; `view_count`
-        # é o fallback (IGTV/formatos antigos) -- nunca os dois juntos.
-        views = getattr(m, "play_count", None) or getattr(m, "view_count", None)
-        taken_at = getattr(m, "taken_at", None)
+        engajamento = engagement_fields(m)
+        del engajamento["published_at_raw"]  # só útil pro `dl` em memória
         messages.append(
             {
                 "ig_pk": str(pk),
@@ -345,13 +367,8 @@ def to_messages(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "collection_name": entry.get("collection_name"),
                 "status": "queued",
                 # Metadados de engajamento -- já vêm no Media, nenhuma
-                # chamada nova. `published_at` como string ISO porque a
-                # mensagem é serializada em JSON antes de ir pra fila.
-                "likes": getattr(m, "like_count", None),
-                "comment_count": getattr(m, "comment_count", None),
-                "views": views,
-                "duration_seconds": getattr(m, "video_duration", None),
-                "published_at": taken_at.isoformat() if taken_at else None,
+                # chamada nova.
+                **engajamento,
             }
         )
     return messages

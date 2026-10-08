@@ -1,12 +1,15 @@
 """Unit tests for services.ig_import. Zero rede/RabbitMQ/Postgres reais:
-ig_sync.make_client, db.get_session/get_document_by_ig_pk e
-ig_queue.connect/declare/publish/close são todos monkeypatchados com fakes.
-`to_messages` (infra.instagram.ig_sync) roda de verdade sobre um Media
-duck-typed, igual ao padrão de tests/test_infra_instagram_ig_sync.py."""
+`instagrapi.Client` (resolução do pk, SEM login), db.get_session/
+get_document_by_ig_pk e ig_queue.connect/declare/publish/close são todos
+monkeypatchados com fakes.
+
+`_resolve_message` não autentica mais -- não há `media_info`/`to_messages`
+aqui, só decodificação do link. A mensagem publicada é "fina": metadados
+reais (`title`/`caption`/`owner_username`) ficam `None`, o worker é quem
+resolve isso depois de baixar."""
 
 from __future__ import annotations
 
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -14,30 +17,26 @@ import pytest
 from services import ig_import
 
 PK = "123456789"
-
-
-def _fake_media(media_type: int = 2) -> SimpleNamespace:
-    return SimpleNamespace(
-        pk=PK,
-        media_type=media_type,
-        caption_text="uma legenda qualquer",
-        user=SimpleNamespace(username="alguem"),
-        code="ABC123",
-    )
+URL = "https://www.instagram.com/p/ABC123/"
 
 
 class FakeClient:
-    def __init__(self, media: SimpleNamespace | None = None, fail: bool = False):
-        self._media = media or _fake_media()
-        self._fail = fail
+    """Substitui `instagrapi.Client` -- `Client()` sem argumentos, só
+    `media_pk_from_url` é chamado (nunca `media_info`/login)."""
+
+    def __init__(self) -> None:
+        pass
 
     def media_pk_from_url(self, url: str) -> str:
-        if self._fail:
-            raise RuntimeError("sessão inválida")
-        return self._media.pk
+        return PK
 
-    def media_info(self, pk: str) -> SimpleNamespace:
-        return self._media
+
+class FailingClient:
+    def __init__(self) -> None:
+        pass
+
+    def media_pk_from_url(self, url: str) -> str:
+        raise RuntimeError("link inválido")
 
 
 class FakeDoc:
@@ -45,7 +44,7 @@ class FakeDoc:
         self.id = kw.get("id", 1)
         self.title = kw.get("title", "título salvo")
         self.tags = kw.get("tags", ["categoria:tecnologia"])
-        self.source_url = kw.get("source_url", "https://www.instagram.com/p/ABC123/")
+        self.source_url = kw.get("source_url", URL)
 
 
 class FakeSession:
@@ -65,8 +64,13 @@ class FakeConnection:
         return FakeChannel()
 
 
-def _patch_client(monkeypatch: pytest.MonkeyPatch, client: FakeClient) -> None:
-    monkeypatch.setattr(ig_import.ig_sync, "make_client", lambda: client)
+def _patch_client(monkeypatch: pytest.MonkeyPatch, cls: type = FakeClient) -> None:
+    """`_resolve_message` importa `instagrapi.Client` lazy, de dentro da
+    função -- patcha o atributo no módulo real `instagrapi`, não em
+    `services.ig_import` (que não guarda mais essa referência)."""
+    import instagrapi  # noqa: PLC0415 -- só pra monkeypatchar Client, sem custo de import de topo nos outros testes do repo
+
+    monkeypatch.setattr(instagrapi, "Client", cls)
 
 
 def _patch_db(
@@ -108,11 +112,11 @@ def _patch_queue(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
 
 
 def test_import_post_reusa_quando_ja_existe(monkeypatch: pytest.MonkeyPatch):
-    _patch_client(monkeypatch, FakeClient())
+    _patch_client(monkeypatch)
     _patch_db(monkeypatch, existing=FakeDoc())
     published = _patch_queue(monkeypatch)
 
-    result = ig_import.import_post("https://www.instagram.com/p/ABC123/")
+    result = ig_import.import_post(URL)
 
     assert result == {
         "ok": True,
@@ -122,7 +126,7 @@ def test_import_post_reusa_quando_ja_existe(monkeypatch: pytest.MonkeyPatch):
         "document_id": 1,
         "title": "título salvo",
         "tags": ["categoria:tecnologia"],
-        "source_url": "https://www.instagram.com/p/ABC123/",
+        "source_url": URL,
     }
     assert published == []
 
@@ -130,11 +134,11 @@ def test_import_post_reusa_quando_ja_existe(monkeypatch: pytest.MonkeyPatch):
 def test_import_post_forca_reimportacao_mesmo_existindo(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    _patch_client(monkeypatch, FakeClient())
+    _patch_client(monkeypatch)
     db_calls = _patch_db(monkeypatch, existing=FakeDoc())
     published = _patch_queue(monkeypatch)
 
-    result = ig_import.import_post("https://www.instagram.com/p/ABC123/", forcar=True)
+    result = ig_import.import_post(URL, forcar=True)
 
     assert result["ok"] is True
     assert result["queued"] is True
@@ -148,12 +152,12 @@ def test_import_post_forca_reimportacao_mesmo_existindo(
 def test_import_post_fluxo_novo_publica_com_prioridade_e_toggles(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    _patch_client(monkeypatch, FakeClient())
+    _patch_client(monkeypatch)
     _patch_db(monkeypatch, existing=None)
     published = _patch_queue(monkeypatch)
 
     result = ig_import.import_post(
-        "https://www.instagram.com/p/ABC123/",
+        URL,
         gerar_markdown=False,
         manter_download=False,
     )
@@ -164,6 +168,13 @@ def test_import_post_fluxo_novo_publica_com_prioridade_e_toggles(
     assert pub["priority"] == ig_import.ig_queue.IMPORT_PRIORITY
     msg = pub["message"]
     assert msg["ig_pk"] == PK
+    # Mensagem fina: nenhum metadado real resolvido aqui -- o worker resolve
+    # depois de baixar.
+    assert msg["media_type"] == "unknown"
+    assert msg["title"] is None
+    assert msg["caption"] is None
+    assert msg["owner_username"] is None
+    assert msg["url"] == URL
     assert msg["force"] is False
     assert msg["write_vault"] is False
     assert msg["manter_download"] is False
@@ -172,11 +183,11 @@ def test_import_post_fluxo_novo_publica_com_prioridade_e_toggles(
 def test_import_post_defaults_mantem_markdown_e_download(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    _patch_client(monkeypatch, FakeClient())
+    _patch_client(monkeypatch)
     _patch_db(monkeypatch, existing=None)
     published = _patch_queue(monkeypatch)
 
-    ig_import.import_post("https://www.instagram.com/p/ABC123/")
+    ig_import.import_post(URL)
 
     msg = published[0]["message"]
     assert msg["write_vault"] is True
@@ -186,7 +197,7 @@ def test_import_post_defaults_mantem_markdown_e_download(
 def test_import_post_falha_ao_resolver_link_nao_toca_db_nem_fila(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    _patch_client(monkeypatch, FakeClient(fail=True))
+    _patch_client(monkeypatch, FailingClient)
     db_calls = _patch_db(monkeypatch, existing=None)
     published = _patch_queue(monkeypatch)
 
@@ -204,7 +215,7 @@ def test_import_post_fila_indisponivel_devolve_err_result(
     """RabbitMQ fora do ar não pode subir como exceção crua -- toda tool
     MCP-facing devolve {"ok": False, "error": ...} (mesmo padrão de
     services.ig_control)."""
-    _patch_client(monkeypatch, FakeClient())
+    _patch_client(monkeypatch)
     _patch_db(monkeypatch, existing=None)
 
     def _connect_boom() -> FakeConnection:
@@ -212,7 +223,7 @@ def test_import_post_fila_indisponivel_devolve_err_result(
 
     monkeypatch.setattr(ig_import.ig_queue, "connect", _connect_boom)
 
-    result = ig_import.import_post("https://www.instagram.com/p/ABC123/")
+    result = ig_import.import_post(URL)
 
     assert result["ok"] is False
     assert "error" in result
@@ -221,14 +232,14 @@ def test_import_post_fila_indisponivel_devolve_err_result(
 def test_import_post_banco_indisponivel_na_checagem_devolve_err_result(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    _patch_client(monkeypatch, FakeClient())
+    _patch_client(monkeypatch)
 
     def _get_session_boom() -> FakeSession:
         raise RuntimeError("database unreachable")
 
     monkeypatch.setattr(ig_import.db, "get_session", _get_session_boom)
 
-    result = ig_import.import_post("https://www.instagram.com/p/ABC123/")
+    result = ig_import.import_post(URL)
 
     assert result["ok"] is False
     assert "error" in result
