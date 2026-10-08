@@ -600,8 +600,21 @@ def run() -> None:
         safe_ack(ch, method)
 
     def consume_once() -> None:
-        """Connect and consume until the connection dies; returns on error."""
-        connection = ig_queue.connect()
+        """Connect and consume until the connection dies; returns on error.
+
+        `ig_queue.connect()` fica FORA do try abaixo de propósito nenhum --
+        bug real (2026-10-08): uma falha de conexão (broker ainda não
+        aceitando, rede fora) subia crua até o loop externo de `run()`, que
+        só captura `KeyboardInterrupt` -- o worker inteiro morria em vez de
+        esperar o backoff e tentar de novo.
+        """
+        try:
+            connection = ig_queue.connect()
+        except KeyboardInterrupt:
+            raise
+        except Exception as exc:
+            logger.warning("could not connect to RabbitMQ: %s", exc)
+            return
         try:
             channel = connection.channel()
             ig_queue.declare(channel)

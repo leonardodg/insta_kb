@@ -907,3 +907,46 @@ def test_targets_from_info_carousel_mixed():
         ("video_download_by_url", "https://x/v.mp4"),
         ("photo_download_by_url", "https://x/p.jpg"),
     ]
+
+
+def test_run_retries_after_connect_failure(monkeypatch: pytest.MonkeyPatch):
+    """`ig_queue.connect()` falhando (broker fora do ar) não pode derrubar
+    `run()` inteiro -- o loop externo só captura `KeyboardInterrupt`, então
+    uma falha de conexão crua matava o worker em vez de esperar o backoff e
+    tentar de novo (bug real, 2026-10-08)."""
+    expected_attempts = 2  # 1a falha + 1 retry, que levanta KeyboardInterrupt
+    calls = {"n": 0}
+
+    def fake_connect() -> Any:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("connection refused")
+        raise KeyboardInterrupt
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(mod.ig_queue, "connect", fake_connect)
+    monkeypatch.setattr(mod.time, "sleep", sleeps.append)
+
+    mod.run()  # não pode propagar a RuntimeError da 1a tentativa
+
+    assert calls["n"] == expected_attempts
+    assert sleeps == [1]
+
+
+def test_run_stops_cleanly_on_keyboard_interrupt_from_connect(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """KeyboardInterrupt vindo do próprio connect() (ex. Ctrl+C durante o
+    handshake) ainda precisa parar o daemon, não ser tratado como falha
+    retentável."""
+
+    def fake_connect() -> Any:
+        raise KeyboardInterrupt
+
+    def noop_sleep(seconds: float) -> None:
+        pass
+
+    monkeypatch.setattr(mod.ig_queue, "connect", fake_connect)
+    monkeypatch.setattr(mod.time, "sleep", noop_sleep)
+
+    mod.run()  # não deve levantar
