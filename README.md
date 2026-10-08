@@ -247,6 +247,9 @@ function its MCP-tool counterpart calls. Full interactive docs at `/docs`
 | `GET /knowledge/documents` | `kb_list_documents` — paginated, filterable |
 | `GET /knowledge/export/search` | `kb_export_search` |
 | `POST /knowledge/export` | `kb_export` |
+| `GET /gpu/status` | — (estado do mutex de GPU compartilhado com o minimax-video-factory) |
+| `POST /gpu/acquire` | — (adquire o lock; ver `infra/gpu_lock`) |
+| `POST /gpu/release` | — (libera o lock) |
 
 **Deliberately MCP-only** (not exposed over HTTP): `ig_sync_saved` (long,
 rate-limit-sensitive scan), `knowledge_ingest_*` (can take minutes —
