@@ -9,7 +9,7 @@
 [![FastAPI](https://img.shields.io/badge/API-FastAPI-009688.svg)](https://fastapi.tiangolo.com/)
 [![MCP](https://img.shields.io/badge/MCP-FastMCP%204.x-8a2be2.svg)](https://gofastmcp.com)
 [![pgvector](https://img.shields.io/badge/Postgres-pgvector-336791.svg)](https://github.com/pgvector/pgvector)
-[![Tests](https://img.shields.io/badge/tests-206%20passing-1de9d6.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-257%20passing-1de9d6.svg)](tests/)
 [![Types](https://img.shields.io/badge/pyright-strict-2f73bf.svg)](pyrightconfig.json)
 
 **[Docs](https://leonardodg.github.io/insta_kb/)** ·
@@ -50,7 +50,7 @@ test suite.
   a local vision model for photos and carousels
 - 📤 **Export to readable `.md`** — pick documents by id, by search, or "the
   latest N", land them under `<output_dir>/Knowledge/`
-- 🔌 **Two interfaces, one codebase** — 15 MCP tools for an AI agent, a REST
+- 🔌 **Two interfaces, one codebase** — 17 MCP tools for an AI agent, a REST
   API (FastAPI, Swagger/ReDoc built in) for everything else — same functions
   underneath, zero duplicated logic
 - ⚰️ **Durable, not best-effort** — RabbitMQ with a dead-letter queue and a
@@ -58,7 +58,7 @@ test suite.
 - 🔒 **Fully local** — Postgres, RabbitMQ, the LLM and the worker all run on
   your machine; Instagram and (optionally) YouTube are the only outbound
   calls
-- ✅ **206 tests, pyright strict, bandit, pip-audit** — all clean, enforced by
+- ✅ **257 tests, pyright strict, bandit, pip-audit** — all clean, enforced by
   `pre-commit`
 
 ---
@@ -90,7 +90,7 @@ The difference here is infrastructure, not just surface area:
 | **Postgres 16 + pgvector** | Source of truth: documents, chunks, embeddings |
 | **SQLAlchemy 2** | ORM access to Postgres |
 | **RabbitMQ** | Durable queue (`ig.saved`) + dead-letter queue + a worker-control channel |
-| **Ollama** (`lfm2:24b`, `mxbai-embed-large`, `qwen2.5vl:7b`) | Local summarization, embeddings, and image description |
+| **Ollama** (`lfm2:24b`, `mxbai-embed-large`, `qwen2.5vl:7b`, `nimble:9b`) | Local summarization, embeddings, image description, and category/type/tags classification (systemone) |
 
 ### Ingestion
 | Technology | Role |
@@ -102,14 +102,14 @@ The difference here is infrastructure, not just surface area:
 ### Interfaces
 | Technology | Role |
 |---|---|
-| **FastMCP 4.x** | MCP server — 15 tools, streamable-http (`:8849`) |
+| **FastMCP 4.x** | MCP server — 17 tools, streamable-http (`:8849`) |
 | **FastAPI** | REST API — 13 endpoints, automatic Swagger UI + ReDoc |
 | **pydantic-settings** | Typed, validated configuration from a single `.env` |
 
 ### Quality
 | Technology | Role |
 |---|---|
-| **pytest** | 206 tests, every external service mocked at the boundary |
+| **pytest** | 257 tests, every external service mocked at the boundary |
 | **ruff** | Lint + format, strict rule set (E, F, I, W, PL) |
 | **pyright** | Strict type checking — `src/` has zero errors |
 | **bandit** + **pip-audit** | Security linting and dependency CVE scanning |
@@ -135,7 +135,7 @@ ig-worker  (daemon, one message at a time)
    ▼
 knowledge.ingest_text → chunk → embed (mxbai-embed-large) → Postgres + pgvector
    │
-   ├──► MCP tools      (src/mcp_server/server.py, 15 tools, stdio)
+   ├──► MCP tools      (src/mcp_server/server.py, 17 tools, stdio)
    └──► REST API       (src/api/main.py, FastAPI, Swagger at /docs)
 ```
 
@@ -161,8 +161,8 @@ rendered on the **[docs site](https://leonardodg.github.io/insta_kb/ARQUITETURA/
 |---|---|
 | Docker + Compose | Postgres (pgvector image) + RabbitMQ |
 | [uv](https://docs.astral.sh/uv/) | Dependency management, Python ≥ 3.14 |
-| [Ollama](https://ollama.com/) | Running on the host, with `lfm2:24b`, `mxbai-embed-large`, `qwen2.5vl:7b` pulled |
-| Instagram session | `IG_SESSIONID` cookie value from a logged-in browser (DevTools → Application → Cookies) |
+| [Ollama](https://ollama.com/) | Running, with **all 4** models pulled: `lfm2:24b` (summary/tutorial), `mxbai-embed-large` (embeddings), `qwen2.5vl:7b` (vision), `nimble:9b` (systemone — category/type/tags). ⚠️ Missing a model does **not** crash anything — every call site fails soft (`{"ok": False, ...}`) and the pipeline keeps running with that piece silently empty (e.g. without `nimble:9b`, every document gets ingested with `tags=[]`/no category, for weeks, with nothing visibly wrong). Pull all four before your first real run: `ollama pull lfm2:24b mxbai-embed-large qwen2.5vl:7b nimble:9b`. |
+| Instagram session | `IG_SESSIONID` cookie value from a logged-in browser (DevTools → Application → Cookies). Expires periodically — symptom in the worker log is `instagrapi.exceptions.LoginRequired` / `401` on `graphql/query/`, posts landing in the DLQ after 3 attempts, **not** a rate-limit error. |
 
 ### Installation
 
@@ -179,17 +179,37 @@ uv sync --all-groups
 # 2. Start Postgres + RabbitMQ
 docker compose --env-file .env -f .devcontainer/docker-compose.yml up -d postgres rabbitmq
 
-# 3. Run the test suite
-uv run pytest -q                      # 206 passed, no services needed — everything's mocked
+# 3. Create the schema (Alembic — see "Database migrations" below)
+uv run alembic upgrade head
 
-# 4. Start the REST API
+# 4. Run the test suite
+uv run pytest -q                      # 257 passed, no services needed — everything's mocked
+
+# 5. Start the REST API
 uv run uvicorn api.main:app --reload --app-dir src --port 8084
 # → http://127.0.0.1:8084/docs  (Swagger UI, interactive)
 
-# 5. Enqueue your saved posts and start the worker
+# 6. Enqueue your saved posts and start the worker
 uv run python -c "from mcp_server import server; print(server.ig_sync_saved())"
 uv run python -m workers.ig_worker
 ```
+
+### Database migrations
+
+[Alembic](https://alembic.sqlalchemy.org/) manages the `documents`/`chunks`/
+`embeddings` schema — `migrations/env.py` reads the same `settings.
+DATABASE_URL` (from `.env`) every other module uses, so there's no second
+place to configure the connection string.
+
+```bash
+uv run alembic upgrade head                              # apply pending migrations
+uv run alembic revision --autogenerate -m "add X column"  # after editing src/infra/db/models.py
+uv run alembic check                                      # fails if models.py and the DB schema drifted
+```
+
+Never run a raw `ALTER TABLE` by hand against a real database — always go
+through a migration, so the schema's history stays in git, not only in
+whoever's psql session did it.
 
 The worker and the API/MCP server are **separate processes** on purpose —
 the worker holds a GPU model (Whisper) and paces itself against Instagram's
@@ -212,6 +232,44 @@ still works: `MCP_TRANSPORT=stdio uv run python src/mcp_server/server.py`.
 | `ig_worker_start` | Resume the worker (publishes a `start` control message) |
 | `ig_worker_stop` | Pause the worker — use before anything GPU-heavy on a shared card |
 | `ig_get_progress` | Last N posts processed, from the worker's state file |
+| `ig_import_post` | Import a single post by link, with high priority on `ig.saved` (doesn't need to be in "saved") |
+| `ig_import_status` | Check whether a post published by `ig_import_post` has been processed yet |
+
+### Importing a specific post by link
+
+`ig_import_post` doesn't process anything itself — it resolves the `ig_pk`,
+publishes one message to the SAME `ig.saved` queue `ig_sync_saved` uses, with
+a higher priority (jumps ahead of whatever backlog exists), and returns
+immediately. The actual download/transcribe/classify/save still happens in
+the worker, asynchronously — that's why the response doesn't carry the
+finished document, and why `ig_import_status` exists: the processing runs
+outside the process (or agent) that called the tool.
+
+```bash
+# 1. Publish with high priority -- returns right away, doesn't wait for processing
+uv run python -c "
+from mcp_server import server
+print(server.ig_import_post('https://www.instagram.com/p/XXXXXXXXX/'))
+"
+# -> {'ok': True, 'queued': True, 'reused': False, 'ig_pk': '...'}
+
+# 2. Check on it (repeat until status='done')
+uv run python -c "
+from mcp_server import server
+print(server.ig_import_status('<ig_pk from above>'))
+"
+# -> {'ok': True, 'ig_pk': '...', 'status': 'pending'}                        # still processing
+# -> {'ok': True, 'ig_pk': '...', 'status': 'done', 'document_id': 123, ...}  # ready
+
+# Re-import even if it already exists, skip the .md copy, delete the media when done:
+uv run python -c "
+from mcp_server import server
+print(server.ig_import_post(
+    'https://www.instagram.com/p/XXXXXXXXX/',
+    forcar=True, gerar_markdown=False, manter_download=False,
+))
+"
+```
 
 ### Knowledge base
 | Tool | What it does |
@@ -284,15 +342,20 @@ RABBITMQ_QUEUE=ig.saved
 
 # Instagram — session cookie, never a password
 IG_SESSIONID=
-IG_WORKER_MIN_INTERVAL=0    # seconds between posts; default is 0 (as fast as
-                             # possible). Two full scans in an hour got 429s and
-                             # dropped collections from the listing in practice
-                             # — a production run used 90 for ~40 posts/hour.
+IG_WORKER_MIN_INTERVAL=90   # seconds between posts (floor, timed from the
+                             # start of each message). Two full scans in an
+                             # hour got 429s and dropped collections from the
+                             # listing in practice — 90 gives ~40 posts/hour
+                             # and runs unattended without hitting that limit.
+                             # Don't set this to 0 for a long/batch run.
 
-# Local LLM (Ollama, must be running on the host)
+# Local LLM (Ollama, must be running on the host) -- pull all 4 before the
+# first real run, or the matching feature silently stops working instead
+# of erroring (see "Prerequisites" above for exactly what breaks without each).
 LLM_MODEL=lfm2:24b
 EMBEDDING_MODEL=mxbai-embed-large
 OLLAMA_VISION_MODEL=qwen2.5vl:7b
+SYSTEMONE_MODEL=nimble:9b
 ```
 
 The non-default ports (`5433`, `5673`, `15673`) exist specifically so this
@@ -334,7 +397,7 @@ insta_kb/
 │   ├── ig_reprocessar.py          # re-run the pipeline on existing media, --aplicar to write
 │   ├── ig_relatorio.sh            # read-only operational report (queue, db, disk, GPU)
 │   └── ig_rodar_tudo.sh           # chain reprocess → resume sync (they share the GPU)
-├── tests/                         # 206 tests, one file per src/ module
+├── tests/                         # 257 tests, one file per src/ module
 ├── typings/instagrapi/            # type stubs (instagrapi ships untyped)
 └── docs/HANDOFF.md                # project state: what's done, what's pending, bugs found
 ```

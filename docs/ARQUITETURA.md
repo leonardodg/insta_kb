@@ -9,12 +9,13 @@ Três leituras do mesmo sistema: o que existe (estrutura), com que é feito
 ```mermaid
 graph TD
   subgraph interfaces[Interfaces — mesma função por baixo]
-    mcp["mcp_server/server.py — 15 tools · streamable-http :8849"]
+    mcp["mcp_server/server.py — 17 tools · streamable-http :8849"]
     api["api/main.py — 13 endpoints FastAPI · :8084"]
   end
 
   subgraph services[src/services]
     igctl["ig_control.py — start/stop do worker"]
+    igimport["ig_import.py — import por link, prioridade alta na fila"]
   end
 
   subgraph core[src/core]
@@ -49,7 +50,9 @@ graph TD
   mcp --> facade
   api --> facade
   mcp --> igctl
+  mcp --> igimport
   igctl --> queue
+  igimport -->|"priority=10, mesma fila"| queue
   queue --> consumer
   consumer --> igworker
   igworker --> media
@@ -117,20 +120,26 @@ graph LR
 sequenceDiagram
   participant IG as Instagram
   participant S as ig_sync_saved
+  participant L as ig_import_post (link)
   participant Q as RabbitMQ ig.saved
   participant W as ig-worker (GPU)
   participant K as core.knowledge
   participant DB as Postgres + pgvector
-  participant U as MCP (15) / REST (13)
+  participant U as MCP (17) / REST (13)
 
   IG->>S: posts salvos (instagrapi, dedup ig_pk)
-  S->>Q: publica 1 msg por post (durable)
+  S->>Q: publica 1 msg por post (durable, priority=0)
+  U->>L: ig_import_post(url) -- qualquer post, não só "salvos"
+  L->>L: resolve ig_pk + idempotência (document_exists)
+  L->>Q: publica 1 msg (priority=10 -- fura o backlog)
+  L-->>U: {queued: true, ig_pk} -- não espera o processamento
   Note over Q: retry ×3 → ig.saved.dead (DLQ)
-  Q->>W: consome um por vez
+  Q->>W: consome um por vez (prioridade decide a ordem)
   W->>W: vídeo → faster-whisper / imagem → vision LLM (só descreve)
   W->>K: ingest_text (resumo + tutorial via lfm2:24b)
   K->>K: _classificar: categoria/tipo/tags via systemone (nimble:9b)
   K->>DB: chunks + embeddings (mxbai-embed-large)
   U->>DB: knowledge_search (RRF) / knowledge_ask (RAG)
   DB-->>U: resultados / resposta com fontes
+  U->>DB: ig_import_status(ig_pk) -- poll até status="done"
 ```

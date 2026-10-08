@@ -4,6 +4,7 @@ embed/chat are monkeypatched with fakes."""
 
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -129,6 +130,152 @@ def test_ingest_text_happy_path(monkeypatch: pytest.MonkeyPatch):
     assert not any(t.startswith("tipo:") for t in result["tags"])
     assert session.closed is True
     assert saved_kwargs["summary"] == "um resumo"
+
+
+def _ingest_text_happy_deps(monkeypatch: pytest.MonkeyPatch) -> FakeSession:
+    """Monkeypatches comuns a ingest_text (LLM/systemone/embed/db), sem
+    tocar vault -- cada teste de write_vault decide o que fazer com ele."""
+
+    def _generate(*_a: Any, **_k: Any) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "resumo": "um resumo",
+            "tutorial": "um tutorial",
+            "objetivos": ["a"],
+            "provider": "ollama",
+            "model": "lfm2:24b",
+        }
+
+    monkeypatch.setattr(knowledge.llm, "generate_structured", _generate)
+    monkeypatch.setattr(knowledge.systemone, "systemone_decide", _fake_systemone_decide)
+
+    def _embed(_t: str, **_k: Any) -> list[float]:
+        return [0.1, 0.2]
+
+    monkeypatch.setattr(knowledge.llm, "embed", _embed)
+    monkeypatch.setattr(knowledge.llm, "EMBEDDING_MODEL", "mxbai-embed-large")
+
+    session = FakeSession()
+    monkeypatch.setattr(knowledge.db, "get_session", lambda: session)
+
+    def fake_save_document(sess: Any, draft: Any, **kwargs: Any) -> FakeDoc:
+        return FakeDoc(**draft)
+
+    monkeypatch.setattr(knowledge.db, "save_document", fake_save_document)
+    return session
+
+
+def test_ingest_text_write_vault_false_skips_write(monkeypatch: pytest.MonkeyPatch):
+    _ingest_text_happy_deps(monkeypatch)
+
+    def _write_markdown_copy_boom(doc: Any, path: Any) -> dict[str, Any]:
+        raise AssertionError("write_markdown_copy não deveria ser chamado")
+
+    monkeypatch.setattr(
+        knowledge.vault, "write_markdown_copy", _write_markdown_copy_boom
+    )
+
+    result = knowledge.ingest_text("conteúdo de teste", meta={"write_vault": False})
+    assert result["ok"] is True
+    assert result["vault"] == {
+        "ok": True,
+        "skipped": True,
+        "reason": "write_vault=False",
+    }
+
+
+def test_ingest_text_write_vault_absent_keeps_current_behavior(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Sem `write_vault` no meta, o comportamento é idêntico ao atual --
+    chama write_markdown_copy normalmente (regressão)."""
+    _ingest_text_happy_deps(monkeypatch)
+
+    calls: list[Any] = []
+
+    def _write_markdown_copy(doc: Any, path: Any) -> dict[str, Any]:
+        calls.append(path)
+        return {"ok": True, "skipped": False, "path": "/vault/Knowledge/x.md"}
+
+    monkeypatch.setattr(knowledge.vault, "write_markdown_copy", _write_markdown_copy)
+
+    result = knowledge.ingest_text("conteúdo de teste")
+    assert result["ok"] is True
+    assert len(calls) == 1
+    assert result["vault"]["path"] == "/vault/Knowledge/x.md"
+
+
+def _write_markdown_copy_noop(doc: Any, path: Any) -> dict[str, Any]:
+    return {"ok": True}
+
+
+# Valores de teste pra metadados de engajamento -- nomeados pra ruff's
+# PLR2004 não ler como número mágico sem explicação.
+LIKES_COUNT = 42
+COMMENTS_COUNT = 7
+VIEWS_COUNT = 1000
+DURATION_SECONDS = 12.5
+
+
+def test_ingest_text_persists_engagement_metadata_when_present(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    _ingest_text_happy_deps(monkeypatch)
+    published_at = datetime(2026, 1, 15, 10, 30, 0)
+
+    captured: dict[str, Any] = {}
+
+    def fake_save_document(sess: Any, draft: Any, **kwargs: Any) -> FakeDoc:
+        captured.update(draft)
+        return FakeDoc(**draft)
+
+    monkeypatch.setattr(knowledge.db, "save_document", fake_save_document)
+    monkeypatch.setattr(
+        knowledge.vault, "write_markdown_copy", _write_markdown_copy_noop
+    )
+
+    knowledge.ingest_text(
+        "conteúdo de teste",
+        meta={
+            "creator": "alguem",
+            "views": VIEWS_COUNT,
+            "likes": LIKES_COUNT,
+            "comment_count": COMMENTS_COUNT,
+            "duration_seconds": DURATION_SECONDS,
+            "published_at": published_at,
+        },
+    )
+    assert captured["creator"] == "alguem"
+    assert captured["views"] == VIEWS_COUNT
+    assert captured["likes"] == LIKES_COUNT
+    assert captured["comment_count"] == COMMENTS_COUNT
+    assert captured["duration_seconds"] == DURATION_SECONDS
+    assert captured["published_at"] == published_at
+
+
+def test_ingest_text_engagement_metadata_defaults_to_none(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    _ingest_text_happy_deps(monkeypatch)
+
+    captured: dict[str, Any] = {}
+
+    def fake_save_document(sess: Any, draft: Any, **kwargs: Any) -> FakeDoc:
+        captured.update(draft)
+        return FakeDoc(**draft)
+
+    monkeypatch.setattr(knowledge.db, "save_document", fake_save_document)
+    monkeypatch.setattr(
+        knowledge.vault, "write_markdown_copy", _write_markdown_copy_noop
+    )
+
+    knowledge.ingest_text("conteúdo de teste")
+    assert captured["creator"] is None
+    assert captured["views"] is None
+    assert captured["likes"] is None
+    assert captured["comment_count"] is None
+    assert captured["duration_seconds"] is None
+    assert captured["published_at"] is None
 
 
 def test_ingest_text_classifies_categoria_and_tipo_via_systemone(

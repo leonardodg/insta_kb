@@ -41,6 +41,8 @@ from core.contracts import (
     ErrResult,
     ExportDocumentsOk,
     ExportSearchOk,
+    ImportPostOk,
+    ImportStatusOk,
     ListDocumentsOk,
     ProgressOk,
     QueueStatusOk,
@@ -52,7 +54,7 @@ from core.settings.config import settings
 from infra import db
 from infra.instagram import ig_sync
 from infra.queue import queue as ig_queue
-from services import ig_control
+from services import ig_control, ig_import
 
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s"
@@ -150,6 +152,50 @@ def ig_get_progress(
     """Mostra os últimos N posts do Instagram processados pelo ig-worker
     (state file)."""
     return ig_control.get_progress(last_n)
+
+
+@mcp.tool()
+def ig_import_post(
+    url: str = Field(description="Link do post do Instagram a importar"),
+    forcar: bool = Field(
+        default=False,
+        description=(
+            "Reimportar mesmo se já existir um documento com esse post "
+            "(publica de novo, cria um novo documento)"
+        ),
+    ),
+    gerar_markdown: bool = Field(
+        default=True,
+        description="Gravar também uma cópia .md legível em VAULT_PATH",
+    ),
+    manter_download: bool = Field(
+        default=True,
+        description="Manter o arquivo de mídia baixado no disco após ingerir",
+    ),
+) -> ImportPostOk | ErrResult:
+    """Importa um post do Instagram a partir do link (não precisa estar em
+    'salvos'/coleção): publica na fila `ig.saved` COM PRIORIDADE ALTA --
+    processa antes do restante do backlog, mas pelo mesmo worker (sem
+    disputar GPU). Devolve na hora `{queued: true, ig_pk}` (ou o documento já
+    existente, se `reused`). Acompanhe com `ig_import_status(ig_pk)`."""
+    return ig_import.import_post(
+        url,
+        forcar=forcar,
+        gerar_markdown=gerar_markdown,
+        manter_download=manter_download,
+    )
+
+
+@mcp.tool()
+def ig_import_status(
+    ig_pk: str = Field(description="ig_pk devolvido por ig_import_post"),
+) -> ImportStatusOk | ErrResult:
+    """Consulta se um post publicado por `ig_import_post` já foi processado
+    (`status='done'`, com `document_id`/`title`/`tags`) ou ainda não
+    (`status='pending'` -- pode estar na fila, sendo processado, ou ter caído
+    na DLQ por erro; nesse último caso use `ig_queue_status` pra conferir
+    `dead`)."""
+    return ig_import.status(ig_pk)
 
 
 # =============================================================================

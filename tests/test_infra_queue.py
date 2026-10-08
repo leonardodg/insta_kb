@@ -23,6 +23,7 @@ class FakeChannel:
     def __init__(self):
         self.published: list[dict[str, Any]] = []
         self._queue_counts: dict[str, tuple[int, int]] = {}
+        self.declared_arguments: dict[str, dict[str, Any] | None] = {}
 
     def basic_publish(
         self, *, exchange: str, routing_key: str, body: bytes, properties: Any
@@ -49,6 +50,7 @@ class FakeChannel:
         passive: bool = False,
         arguments: dict[str, Any] | None = None,
     ) -> SimpleNamespace:
+        self.declared_arguments[queue] = arguments
         message_count, consumer_count = self._queue_counts.get(queue, (0, 0))
         method = SimpleNamespace(
             message_count=message_count, consumer_count=consumer_count
@@ -111,6 +113,26 @@ def test_publish_sets_delivery_mode_and_zero_attempts():
     assert pub["properties"].headers == {"attempts": 0}
     assert pub["properties"].delivery_mode == PIKA_PERSISTENT_DELIVERY_MODE
     assert json.loads(pub["body"]) == {"ig_pk": "1"}
+
+
+def test_declare_sets_max_priority_on_work_queue():
+    ch = FakeChannel()
+    queue.declare(ch)
+    args = ch.declared_arguments[queue.QUEUE]
+    assert args is not None
+    assert args["x-max-priority"] == queue.MAX_PRIORITY
+
+
+def test_publish_default_priority_is_zero():
+    ch = FakeChannel()
+    queue.publish(ch, {"ig_pk": "1"})
+    assert ch.published[0]["properties"].priority == 0
+
+
+def test_publish_propagates_custom_priority():
+    ch = FakeChannel()
+    queue.publish(ch, {"ig_pk": "1"}, priority=queue.IMPORT_PRIORITY)
+    assert ch.published[0]["properties"].priority == queue.IMPORT_PRIORITY
 
 
 def test_handle_failure_requeues_under_max_attempts():

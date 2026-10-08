@@ -9,6 +9,7 @@ universal `dict[str, Any]` (F4a) e formaliza os callables já injetados
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Literal, NotRequired, Protocol, Required, TypedDict
 
 # ── (a) TypedDicts para os retornos mais indexados por string ──────────────
@@ -70,6 +71,32 @@ class ProgressOk(TypedDict):
     documents_with_ig_pk: int
 
 
+class ImportPostOk(TypedDict):
+    """Retorno de `services.ig_import.import_post` -- publicação assíncrona
+    (não o documento pronto: ver `ImportStatusOk`/`ig_import_status`)."""
+
+    ok: Literal[True]
+    queued: bool
+    reused: bool
+    ig_pk: str
+    document_id: NotRequired[int | None]
+    title: NotRequired[str | None]
+    tags: NotRequired[list[str] | None]
+    source_url: NotRequired[str | None]
+
+
+class ImportStatusOk(TypedDict):
+    """Retorno de `services.ig_import.status` -- não distingue "na fila" de
+    "processando"/"na DLQ", só "pronto" (`done`) vs "ainda não" (`pending`)."""
+
+    ok: Literal[True]
+    ig_pk: str
+    status: str
+    document_id: NotRequired[int | None]
+    title: NotRequired[str | None]
+    tags: NotRequired[list[str] | None]
+
+
 class ExportSearchOk(TypedDict):
     ok: Literal[True]
     total: int
@@ -117,6 +144,11 @@ class DocBuilt(TypedDict):
     text: str
     lang: str
     doc_type: str
+    # Caminho de capa.jpg (vídeo, via guardar_capa) -- None pra imagem/
+    # carrossel, ou quando read_screen não devolveu capa nenhuma. Existe
+    # pra process_message incluir no `filepaths` do ProcessResult, senão
+    # `discard_media` nunca a apaga (bug real, 2026-10-08).
+    capa: NotRequired[str | None]
 
 
 class DocBuiltErr(TypedDict, total=False):
@@ -146,6 +178,16 @@ class DocumentDraft(TypedDict):
     llm_provider: str | None
     llm_model: str | None
     ig_pk: NotRequired[str | None]
+    # Metadados de engajamento do post (Instagram) -- lidos do `Media` do
+    # instagrapi, nenhum deles exige chamada nova à API. Ausentes quando o
+    # documento não vem do Instagram (manual/markdown/etc) ou quando o
+    # instagrapi não devolveu o campo.
+    creator: NotRequired[str | None]
+    views: NotRequired[int | None]
+    likes: NotRequired[int | None]
+    comment_count: NotRequired[int | None]
+    duration_seconds: NotRequired[float | None]
+    published_at: NotRequired[datetime | None]
 
 
 class IngestMeta(TypedDict, total=False):
@@ -161,6 +203,18 @@ class IngestMeta(TypedDict, total=False):
     ig_pk: str | None
     extra_tags: list[str] | None
     raw_file_path: str | None
+    # True (default quando ausente) -- escreve a cópia .md em VAULT_PATH.
+    # False pula a escrita por pedido explícito desta chamada (ex.
+    # ig_import_post com gerar_markdown=False), não por falta de config.
+    write_vault: bool
+    # Metadados de engajamento do post -- ver DocumentDraft, mesmo
+    # significado, só repassados por `process_message`/`ingest_text`.
+    creator: str | None
+    views: int | None
+    likes: int | None
+    comment_count: int | None
+    duration_seconds: float | None
+    published_at: datetime | None
 
 
 # ── (b) Protocol nos callables já injetados (F4b) ──────────────────────────

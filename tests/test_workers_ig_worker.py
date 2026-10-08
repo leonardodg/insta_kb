@@ -5,6 +5,7 @@ as an injected callable."""
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -13,6 +14,13 @@ import pytest
 
 from workers import ig_worker as mod
 from workers import media_download
+
+# Valores de teste pra metadados de engajamento -- nomeados pra ruff's
+# PLR2004 não ler como número mágico sem explicação.
+LIKES_COUNT = 42
+COMMENTS_COUNT = 7
+VIEWS_COUNT = 1000
+DURATION_SECONDS = 12.5
 
 
 def _ingest_unused(*args: Any, **kwargs: Any) -> dict[str, Any]:
@@ -165,6 +173,190 @@ def test_process_message_video_happy_path(monkeypatch: pytest.MonkeyPatch):
     assert "fala transcrita" in ingest_calls["text"]
     assert ingest_calls["kwargs"]["meta"]["extra_tags"] == ["colecao:Receitas"]
     assert ingest_calls["kwargs"]["meta"]["title"] == "Receita boa"
+
+
+def test_process_message_passes_engagement_metadata_from_message():
+    message = {
+        "ig_pk": "1",
+        "owner_username": "alguem",
+        "views": VIEWS_COUNT,
+        "likes": LIKES_COUNT,
+        "comment_count": COMMENTS_COUNT,
+        "duration_seconds": DURATION_SECONDS,
+        "published_at": "2026-01-15T10:30:00",
+    }
+    ingest_calls: dict[str, Any] = {}
+
+    def fake_ingest(text: str, **kwargs: Any) -> dict[str, Any]:
+        ingest_calls["meta"] = kwargs["meta"]
+        return {"ok": True, "document_id": 1}
+
+    mod.process_message(
+        message,
+        deps=mod.ProcessDeps(
+            download=lambda m: {"ok": True, "filepaths": ["/tmp/x.mp4"]},
+            transcribe=lambda fp: {"ok": True, "text": "fala", "language": "pt"},
+            describe=None,
+            read_screen=lambda fp: {"ok": True, "text": "", "descricao": ""},
+            ingest=fake_ingest,
+        ),
+    )
+    meta = ingest_calls["meta"]
+    assert meta["creator"] == "alguem"
+    assert meta["views"] == VIEWS_COUNT
+    assert meta["likes"] == LIKES_COUNT
+    assert meta["comment_count"] == COMMENTS_COUNT
+    assert meta["duration_seconds"] == DURATION_SECONDS
+    assert meta["published_at"] == datetime(2026, 1, 15, 10, 30, 0)
+
+
+def test_process_message_engagement_metadata_defaults_to_none_when_absent():
+    message = {"ig_pk": "1"}
+    ingest_calls: dict[str, Any] = {}
+
+    def fake_ingest(text: str, **kwargs: Any) -> dict[str, Any]:
+        ingest_calls["meta"] = kwargs["meta"]
+        return {"ok": True, "document_id": 1}
+
+    mod.process_message(
+        message,
+        deps=mod.ProcessDeps(
+            download=lambda m: {"ok": True, "filepaths": ["/tmp/x.mp4"]},
+            transcribe=lambda fp: {"ok": True, "text": "fala", "language": "pt"},
+            describe=None,
+            read_screen=lambda fp: {"ok": True, "text": "", "descricao": ""},
+            ingest=fake_ingest,
+        ),
+    )
+    meta = ingest_calls["meta"]
+    assert meta["creator"] is None
+    assert meta["views"] is None
+    assert meta["likes"] is None
+    assert meta["comment_count"] is None
+    assert meta["duration_seconds"] is None
+    assert meta["published_at"] is None
+
+
+def test_process_message_malformed_published_at_does_not_crash():
+    """Uma mensagem com `published_at` inválido não pode derrubar
+    process_message -- cai pra None, loga, e o documento ainda é ingerido."""
+    message = {"ig_pk": "1", "published_at": "não-é-uma-data"}
+    ingest_calls: dict[str, Any] = {}
+
+    def fake_ingest(text: str, **kwargs: Any) -> dict[str, Any]:
+        ingest_calls["meta"] = kwargs["meta"]
+        return {"ok": True, "document_id": 1}
+
+    result = mod.process_message(
+        message,
+        deps=mod.ProcessDeps(
+            download=lambda m: {"ok": True, "filepaths": ["/tmp/x.mp4"]},
+            transcribe=lambda fp: {"ok": True, "text": "fala", "language": "pt"},
+            describe=None,
+            read_screen=lambda fp: {"ok": True, "text": "", "descricao": ""},
+            ingest=fake_ingest,
+        ),
+    )
+    assert result["status"] == "done"
+    assert ingest_calls["meta"]["published_at"] is None
+
+
+def test_process_message_video_result_includes_capa_for_discard(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """`read_screen` grava `capa.jpg` ao lado do vídeo e devolve o caminho
+    em `rs["capa"]` -- o resultado de `process_message` precisa incluir
+    esse caminho em `filepaths`, senão `discard_media`/`_discard_media`
+    nunca o apaga (bug: capa.jpg sobrava em disco com
+    IG_DELETE_AFTER_INGEST=True)."""
+    message = {"ig_pk": "1"}
+
+    result = mod.process_message(
+        message,
+        deps=mod.ProcessDeps(
+            download=lambda m: {"ok": True, "filepaths": ["/tmp/x.mp4"]},
+            transcribe=lambda fp: {
+                "ok": True,
+                "text": "fala transcrita",
+                "language": "pt",
+            },
+            describe=None,
+            read_screen=lambda fp: {
+                "ok": True,
+                "text": "",
+                "descricao": "",
+                "capa": "/tmp/capa.jpg",
+            },
+            ingest=_ingest_returning({"ok": True, "document_id": 1}),
+        ),
+    )
+    assert result["status"] == "done"
+    assert result.get("filepath") == "/tmp/x.mp4"
+    assert result.get("filepaths") == ["/tmp/x.mp4", "/tmp/capa.jpg"]
+
+
+def test_process_message_video_without_capa_filepaths_unchanged():
+    """`read_screen` sem `capa` (ou `None`) não introduz entradas falsas em
+    `filepaths` -- regressão do comportamento atual."""
+    message = {"ig_pk": "1"}
+
+    result = mod.process_message(
+        message,
+        deps=mod.ProcessDeps(
+            download=lambda m: {"ok": True, "filepaths": ["/tmp/x.mp4"]},
+            transcribe=lambda fp: {
+                "ok": True,
+                "text": "fala transcrita",
+                "language": "pt",
+            },
+            describe=None,
+            read_screen=lambda fp: {"ok": True, "text": "", "descricao": ""},
+            ingest=_ingest_returning({"ok": True, "document_id": 1}),
+        ),
+    )
+    assert result.get("filepaths") == ["/tmp/x.mp4"]
+
+
+def test_process_message_passes_write_vault_false_from_message():
+    message = {"ig_pk": "1", "write_vault": False}
+    ingest_calls: dict[str, Any] = {}
+
+    def fake_ingest(text: str, **kwargs: Any) -> dict[str, Any]:
+        ingest_calls["meta"] = kwargs["meta"]
+        return {"ok": True, "document_id": 1}
+
+    mod.process_message(
+        message,
+        deps=mod.ProcessDeps(
+            download=lambda m: {"ok": True, "filepaths": ["/tmp/x.mp4"]},
+            transcribe=lambda fp: {"ok": True, "text": "fala", "language": "pt"},
+            describe=None,
+            read_screen=lambda fp: {"ok": True, "text": "", "descricao": ""},
+            ingest=fake_ingest,
+        ),
+    )
+    assert ingest_calls["meta"]["write_vault"] is False
+
+
+def test_process_message_write_vault_defaults_true_when_absent():
+    message = {"ig_pk": "1"}
+    ingest_calls: dict[str, Any] = {}
+
+    def fake_ingest(text: str, **kwargs: Any) -> dict[str, Any]:
+        ingest_calls["meta"] = kwargs["meta"]
+        return {"ok": True, "document_id": 1}
+
+    mod.process_message(
+        message,
+        deps=mod.ProcessDeps(
+            download=lambda m: {"ok": True, "filepaths": ["/tmp/x.mp4"]},
+            transcribe=lambda fp: {"ok": True, "text": "fala", "language": "pt"},
+            describe=None,
+            read_screen=lambda fp: {"ok": True, "text": "", "descricao": ""},
+            ingest=fake_ingest,
+        ),
+    )
+    assert ingest_calls["meta"]["write_vault"] is True
 
 
 def test_process_message_video_no_content_is_permanent_failure():
@@ -415,6 +607,134 @@ def test_discard_media_deletes_when_enabled(
     f.write_bytes(b"data")
     mod._discard_media({"filepaths": [str(f)]})  # pyright: ignore[reportPrivateUsage] -- internal helper, no public wrapper
     assert not f.exists()
+
+
+def test_discard_media_apaga_arquivos_passados(tmp_path: Path):
+    f1 = tmp_path / "a.mp4"
+    f2 = tmp_path / "b.jpg"
+    f1.write_bytes(b"1")
+    f2.write_bytes(b"2")
+    mod.discard_media([str(f1), str(f2)])
+    assert not f1.exists()
+    assert not f2.exists()
+
+
+def test_discard_media_ignora_none_e_arquivo_inexistente(tmp_path: Path):
+    mod.discard_media([None, str(tmp_path / "nao-existe.jpg")])  # não deve lançar
+
+
+def _fake_discard_media(discarded: list[Any]) -> Callable[[Any], None]:
+    def _discard(fps: Any) -> None:
+        discarded.append(list(fps))
+
+    return _discard
+
+
+def test_on_work_discard_media_respects_manter_download_false(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(mod, "IG_DELETE_AFTER_INGEST", False)
+    discarded: list[Any] = []
+    monkeypatch.setattr(mod, "discard_media", _fake_discard_media(discarded))
+    mod._discard_media(  # pyright: ignore[reportPrivateUsage]
+        {"filepaths": ["/tmp/x.mp4"]}, {"manter_download": False}
+    )
+    assert discarded == [["/tmp/x.mp4"]]
+
+
+def test_on_work_discard_media_respects_manter_download_true(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(mod, "IG_DELETE_AFTER_INGEST", True)
+    discarded: list[Any] = []
+    monkeypatch.setattr(mod, "discard_media", _fake_discard_media(discarded))
+    mod._discard_media(  # pyright: ignore[reportPrivateUsage]
+        {"filepaths": ["/tmp/x.mp4"]}, {"manter_download": True}
+    )
+    assert discarded == []
+
+
+def test_on_work_discard_media_falls_back_to_global_without_override(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Mensagens sem `manter_download` (ex. ig_sync_saved) continuam regidas
+    só pela env var global -- regressão."""
+    monkeypatch.setattr(mod, "IG_DELETE_AFTER_INGEST", True)
+    discarded: list[Any] = []
+    monkeypatch.setattr(mod, "discard_media", _fake_discard_media(discarded))
+    mod._discard_media(  # pyright: ignore[reportPrivateUsage]
+        {"filepaths": ["/tmp/x.mp4"]}, {}
+    )
+    assert discarded == [["/tmp/x.mp4"]]
+
+
+def _fake_on_work_deps(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    message: dict[str, Any],
+    already_exists: bool,
+) -> dict[str, list[Any]]:
+    """Monkeypatches as dependências de `_on_work` com fakes que só
+    registram chamadas -- devolve o dict de listas que os testes inspecionam."""
+    calls: dict[str, list[Any]] = {
+        "process_message": [],
+        "discard_media": [],
+        "ack": [],
+    }
+
+    def _parse_message(body: bytes) -> dict[str, Any]:
+        return {"ok": True, "message": message}
+
+    def _get_session() -> SimpleNamespace:
+        return SimpleNamespace(close=lambda: None)
+
+    def _document_exists(session: Any, ig_pk: Any) -> bool:
+        return already_exists
+
+    monkeypatch.setattr(mod.ig_queue, "parse_message", _parse_message)
+    monkeypatch.setattr(mod.db, "get_session", _get_session)
+    monkeypatch.setattr(mod.db, "document_exists", _document_exists)
+
+    def fake_process_message(msg: Any, *, deps: Any) -> dict[str, Any]:
+        calls["process_message"].append(msg)
+        return {"status": "done", "document_id": 1, "filepaths": []}
+
+    def fake_discard_media(res: Any, msg: Any | None = None) -> None:
+        calls["discard_media"].append(msg)
+
+    def _record_progress(*a: Any, **k: Any) -> None:
+        pass
+
+    def _pace_after(*a: Any, **k: Any) -> None:
+        pass
+
+    def _safe_ack(ch: Any, method: Any) -> None:
+        calls["ack"].append(1)
+
+    monkeypatch.setattr(mod, "process_message", fake_process_message)
+    monkeypatch.setattr(mod, "_discard_media", fake_discard_media)
+    monkeypatch.setattr(mod, "record_progress", _record_progress)
+    monkeypatch.setattr(mod, "pace_after", _pace_after)
+    monkeypatch.setattr(mod, "safe_ack", _safe_ack)
+    return calls
+
+
+def test_on_work_skips_duplicate_without_force(monkeypatch: pytest.MonkeyPatch):
+    calls = _fake_on_work_deps(monkeypatch, message={"ig_pk": "1"}, already_exists=True)
+    mod._on_work(None, None, None, b"{}")  # pyright: ignore[reportPrivateUsage]
+    assert calls["process_message"] == []
+    assert calls["ack"] == [1]
+
+
+def test_on_work_force_reprocesses_despite_existing_document(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    calls = _fake_on_work_deps(
+        monkeypatch, message={"ig_pk": "1", "force": True}, already_exists=True
+    )
+    mod._on_work(None, None, None, b"{}")  # pyright: ignore[reportPrivateUsage]
+    assert len(calls["process_message"]) == 1
+    assert calls["ack"] == [1]
 
 
 def test_targets_from_info_single_video():

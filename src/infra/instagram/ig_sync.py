@@ -329,6 +329,10 @@ def to_messages(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         # the title-derived-from-summary fallback downstream.
         title = caption.splitlines()[0][:80] if caption else None
         user = getattr(m, "user", None)
+        # `play_count` é o padrão do instagrapi pra reels/vídeos; `view_count`
+        # é o fallback (IGTV/formatos antigos) -- nunca os dois juntos.
+        views = getattr(m, "play_count", None) or getattr(m, "view_count", None)
+        taken_at = getattr(m, "taken_at", None)
         messages.append(
             {
                 "ig_pk": str(pk),
@@ -340,6 +344,14 @@ def to_messages(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "owner_username": getattr(user, "username", None),
                 "collection_name": entry.get("collection_name"),
                 "status": "queued",
+                # Metadados de engajamento -- já vêm no Media, nenhuma
+                # chamada nova. `published_at` como string ISO porque a
+                # mensagem é serializada em JSON antes de ir pra fila.
+                "likes": getattr(m, "like_count", None),
+                "comment_count": getattr(m, "comment_count", None),
+                "views": views,
+                "duration_seconds": getattr(m, "video_duration", None),
+                "published_at": taken_at.isoformat() if taken_at else None,
             }
         )
     return messages

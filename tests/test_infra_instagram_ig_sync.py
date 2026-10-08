@@ -3,24 +3,41 @@ instagrapi/network/Postgres required)."""
 
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 from infra.instagram import ig_sync
 
+# Valores de teste pra metadados de engajamento -- nomeados pra ruff's
+# PLR2004 não ler como número mágico sem explicação.
+LIKES_COUNT = 42
+COMMENTS_COUNT = 7
+VIEWS_COUNT = 1000
+DURATION_SECONDS = 12.5
+VIEWS_FALLBACK_COUNT = 55
 
-def _media(
-    pk: int | None,
-    media_type: int = 2,
-    caption_text: str = "",
-    username: str = "user",
-    code: str | None = None,
-):
-    user = SimpleNamespace(username=username)
-    return SimpleNamespace(
-        pk=pk, media_type=media_type, caption_text=caption_text, user=user, code=code
-    )
+
+def _media(pk: int | None, **overrides: Any) -> SimpleNamespace:
+    """Media duck-typed com os defaults de sempre -- `**overrides` em vez de
+    um parâmetro por campo (PLR0913) pra aceitar qualquer atributo do
+    `Media` real do instagrapi que um teste precise sobrescrever."""
+    defaults: dict[str, Any] = {
+        "media_type": 2,
+        "caption_text": "",
+        "username": "user",
+        "code": None,
+        "like_count": None,
+        "comment_count": None,
+        "play_count": None,
+        "view_count": None,
+        "video_duration": None,
+        "taken_at": None,
+    }
+    defaults.update(overrides)
+    username = defaults.pop("username")
+    return SimpleNamespace(pk=pk, user=SimpleNamespace(username=username), **defaults)
 
 
 def test_to_messages_maps_media_to_queue_message():
@@ -40,6 +57,47 @@ def test_to_messages_maps_media_to_queue_message():
     assert msg["owner_username"] == "user"
     assert msg["collection_name"] == "Receitas"
     assert msg["status"] == "queued"
+
+
+def test_to_messages_extracts_engagement_metadata():
+    taken_at = datetime(2026, 1, 15, 10, 30, 0)
+    items = [
+        {
+            "media": _media(
+                1,
+                like_count=LIKES_COUNT,
+                comment_count=COMMENTS_COUNT,
+                play_count=VIEWS_COUNT,
+                video_duration=DURATION_SECONDS,
+                taken_at=taken_at,
+            ),
+            "collection_name": None,
+        }
+    ]
+    msg = ig_sync.to_messages(items)[0]
+    assert msg["likes"] == LIKES_COUNT
+    assert msg["comment_count"] == COMMENTS_COUNT
+    assert msg["views"] == VIEWS_COUNT
+    assert msg["duration_seconds"] == DURATION_SECONDS
+    assert msg["published_at"] == taken_at.isoformat()
+
+
+def test_to_messages_views_falls_back_to_view_count_without_play_count():
+    items = [
+        {"media": _media(1, view_count=VIEWS_FALLBACK_COUNT), "collection_name": None}
+    ]
+    msg = ig_sync.to_messages(items)[0]
+    assert msg["views"] == VIEWS_FALLBACK_COUNT
+
+
+def test_to_messages_engagement_metadata_defaults_to_none():
+    items = [{"media": _media(1), "collection_name": None}]
+    msg = ig_sync.to_messages(items)[0]
+    assert msg["likes"] is None
+    assert msg["comment_count"] is None
+    assert msg["views"] is None
+    assert msg["duration_seconds"] is None
+    assert msg["published_at"] is None
 
 
 def test_to_messages_skips_missing_pk_or_unknown_type():

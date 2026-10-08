@@ -1,9 +1,14 @@
 # Data model — insta_kb
 
-Fonte da verdade: `src/infra/db/models.py` (modelos declarativos). Não há
-Alembic/migrations neste projeto — o schema é criado direto do
-`Base.metadata`, então o modelo declarativo É o schema, sem segunda fonte
-pra cruzar. Lido em 2026-10-08.
+Fonte da verdade: `src/infra/db/models.py` (modelos declarativos) +
+`migrations/versions/` (Alembic — configurado em 2026-10-08, ver
+`docs/HANDOFF.md`). O schema real é gerido por migração desde então;
+mudanças passam por `alembic revision --autogenerate` + `alembic upgrade
+head`, nunca `ALTER TABLE` direto (ver README, seção "Database
+migrations"). `alembic check` falha se `models.py` e o banco real
+divergirem — é a garantia de que este diagrama não fica obsoleto sem
+avisar. Atualizado em 2026-10-08 (colunas de engajamento + índices reais
+que faltavam no diagrama).
 
 ## Diagrama (gerado do schema real acima)
 
@@ -16,7 +21,7 @@ erDiagram
         int id PK
         string type
         text source_url
-        string ig_pk
+        string ig_pk "indexed"
         string platform
         text title
         string language
@@ -28,12 +33,18 @@ erDiagram
         text raw_file_path
         string llm_provider
         string llm_model
-        datetime created_at
+        datetime created_at "NOT NULL"
+        string creator
+        int views
+        int likes
+        int comment_count
+        float duration_seconds
+        datetime published_at
     }
     CHUNKS {
         int id PK
         int document_id FK
-        text chunk_text
+        text chunk_text "GIN tsvector index"
         int chunk_index
     }
     EMBEDDINGS {
@@ -53,7 +64,7 @@ erDiagram
 | `id` | `int`, PK | |
 | `type` | `string(20)` | `"text"`/`"video"`/`"audio"`/`"image"`/`"document"` — não é enum de banco, é convenção de código |
 | `source_url` | `text`, null | URL de origem (Instagram/YouTube/podcast); `None` para texto manual |
-| `ig_pk` | `string(64)`, null | PK do post no Instagram — usado pra dedup (`document_exists`) |
+| `ig_pk` | `string(64)`, null, **índice btree** (`ix_documents_ig_pk`) | PK do post no Instagram — usado pra dedup (`document_exists`/`get_document_by_ig_pk`), toda ingestão filtra por isso |
 | `platform` | `string(50)`, null | `"instagram"`/`"youtube"`/`"podcast"`/`"manual"`/`"obsidian"` |
 | `title` | `text`, null | |
 | `language` | `string(10)`, null | código de idioma (`"pt"`, etc.) |
@@ -64,7 +75,17 @@ erDiagram
 | `tags` | `json`, null | **lista de strings livre, SEM schema próprio** — é aqui que vivem 3 convenções de prefixo por código, não por coluna: `categoria:<valor>`, `tipo:<valor>` (`core/knowledge/ingest.py`, via systemone) e `colecao:<nome>` (`workers/ig_worker.py`, nome da coleção do Instagram). Ver "Convenções de tag" abaixo. |
 | `raw_file_path` | `text`, null | arquivo de mídia preservado em disco, se houver |
 | `llm_provider`/`llm_model` | `string`, null | proveniência do `summary`/`tutorial` (o modelo generativo) — **não registra qual modelo decidiu categoria/tipo/tags** (gap conhecido, ver nota) |
-| `created_at` | `datetime` | `server_default=func.now()` |
+| `created_at` | `datetime`, **NOT NULL** | `server_default=func.now()` — data da INGESTÃO, não do post (ver `published_at`) |
+| `creator` | `string(255)`, null | `username` de quem postou (Instagram) — capturado por `ig_sync.to_messages`, nunca exigiu chamada nova. Adicionado 2026-10-08. |
+| `views` | `int`, null | `play_count` (padrão, reels/vídeo) ou `view_count` (fallback, IGTV) do instagrapi. Adicionado 2026-10-08. |
+| `likes` | `int`, null | `like_count` do instagrapi. Adicionado 2026-10-08. |
+| `comment_count` | `int`, null | `comment_count` do instagrapi. Adicionado 2026-10-08. |
+| `duration_seconds` | `float`, null | `video_duration` do instagrapi — `None` pra imagem/carrossel sem vídeo. Adicionado 2026-10-08. |
+| `published_at` | `datetime`, null | data em que o POST foi publicado (`taken_at` do instagrapi) — diferente de `created_at`. Adicionado 2026-10-08. |
+
+Os seis campos de engajamento nunca são preenchidos retroativamente em
+documentos já existentes antes de 2026-10-08 — `NULL` significa "não
+capturado", não "zero".
 
 **FK declarada**: nenhuma em `documents` (é a raiz).
 
@@ -74,7 +95,7 @@ erDiagram
 |---|---|---|
 | `id` | `int`, PK | |
 | `document_id` | `int`, **FK declarada** `documents.id`, `ON DELETE CASCADE` | |
-| `chunk_text` | `text` | pedaço do documento, ~700 chars com overlap (`chunk_text()` em `repository.py`) |
+| `chunk_text` | `text`, **índice GIN funcional** (`ix_chunks_text_tsv`, `to_tsvector('portuguese', chunk_text)`) | pedaço do documento, ~700 chars com overlap (`chunk_text()` em `repository.py`) — o índice é o que faz a busca por palavra-chave (`repository.search_documents`) não ser full scan |
 | `chunk_index` | `int` | posição do chunk dentro do documento |
 
 ### `embeddings`

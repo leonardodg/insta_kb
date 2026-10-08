@@ -7,8 +7,96 @@ devem ir para um `CLAUDE.md` na raiz — ainda não criado.
 
 Plano original desta migração (todas as fases e decisões):
 `~/.claude/plans/task-notification-task-id-a46236a77511d-valiant-cray.md`.
-Ver também `minimax-video-factory/docs/HANDOFF.md`, seção "EM ANDAMENTO
-2026-10-06", para o lado que ainda falta limpar no projeto de origem.
+Ver também `/home/leodg/tools-local/minimax-video-factory/docs/HANDOFF.md`,
+seção "EM ANDAMENTO 2026-10-06", para o lado que ainda falta limpar no
+projeto de origem.
+
+## ⚠️ 2026-10-08: auditoria minimax→insta_kb -- 2 regressões de config achadas
+
+Comparando `.env`/`.env.example` reais dos dois projetos (pedido do
+usuário, depois de já termos achado o Alembic nunca inicializado):
+**`IG_DELETE_AFTER_INGEST`** era `false` no minimax original (decisão
+documentada lá: "mídia preservada... `existing_media()` responde 'já está
+no disco?' antes de qualquer requisição") mas a extração pro insta_kb
+semeou o `.env`/`.env-example` a partir do `.env.example` do minimax (que
+tinha `=true` desatualizado), não do `.env` real — revertendo a decisão
+silenciosamente. **Corrigido só no `.env` real (não versionado) de
+`/home/leodg/localhost/insta_kb` e do worktree da feature** — `false`
+agora. `.env-example` (template, versionado) deixado como estava a pedido
+do usuário.
+
+**`IG_WORKER_MIN_INTERVAL`** estava `0` aqui vs. `90` no minimax original
+-- o próprio comentário no `.env` (preservado da migração) recomenda `90`
+("duas varreduras completas numa hora já geraram 429"). Corrigido pra
+`90`, mesmo padrão (só `.env` real, não commitado).
+
+**Achado lateral durante a investigação**: a DLQ (`ig.saved.dead`) tinha 18
+mensagens (`attempts: 3` cada) -- causa raiz real, confirmada no traceback
+do worker: `instagrapi.exceptions.LoginRequired` — **`IG_SESSIONID` está
+expirado**, não rate-limit. Afeta também `ig_import_post` (mesmo client
+autenticado). Dump das 18 mensagens (sem removê-las da fila, só
+`basic_get`+`nack requeue=True`) em
+`output/dlq-investigacao-2026-10-08/dlq_dump.json`. Usuário decidiu seguir
+sem renovar a sessão por agora; renovação (pegar `sessionid` novo do
+navegador logado) fica pendente.
+
+**Mudanças de `.env` só têm efeito depois de reiniciar o worker** —
+não reiniciado ainda (container + processo no host rodando com o `.env`
+antigo em memória).
+
+## ✅ 2026-10-08: metadados de engajamento do post (views/likes/comments/
+## duration/creator/data de publicação)
+
+Colunas novas em `documents` (migração `86ae1c999810`, ver seção Alembic
+abaixo): `creator`, `views`, `likes`, `comment_count`, `duration_seconds`,
+`published_at`. Populadas a partir do `Media` do instagrapi -- zero
+chamadas novas à API, já vinha tudo em mãos (`ig_sync.to_messages` extrai;
+`process_message` repassa `message[...]` pro `meta` de `ingest_text`, que
+grava no `DocumentDraft`). Vale pros dois caminhos (`ig_sync_saved` em
+lote e `ig_import_post` por link), já que ambos passam por
+`process_message`. Documentos antigos ficam `NULL` (sem backfill
+retroativo). `published_at` é a data do POST (`taken_at`), diferente de
+`created_at` (data da ingestão).
+
+## ✅ 2026-10-08: `ig_import_post`/`ig_import_status` -- import por link
+
+Branch `feature/ig-import-post`. 2 tools novas (15→17): importa 1 post por
+link, publicando com prioridade na MESMA fila `ig.saved` (assíncrono, sem
+disputar GPU com o worker); `ig_import_status` consulta o progresso.
+`VAULT_PATH` ganhou default não-vazio (`output/vault`) -- vale pro sistema
+inteiro, não só esta feature. Detalhe completo: `docs/superpowers/specs/
+2026-10-08-ig-import-post-design.md` e `~/.claude/plans/
+humble-crunching-lightning.md`. **Pendente antes do deploy:** migrar a fila
+(`x-max-priority`) só quando `ig_queue_status` → `ready: 0` (ver spec).
+**Bugfix incluído nesta entrega:** `capa.jpg` (frame extraído por
+`guardar_capa`, `workers/screen.py`) nunca entrava em `filepaths` do
+`ProcessResult` -- `discard_media`/`IG_DELETE_AFTER_INGEST` apagavam o
+vídeo mas nunca a capa, que sobrava em disco. `_build_video_document`
+agora propaga `capa` até o `filepaths` do retorno de `process_message`.
+
+**Tarefa futura registrada (não implementada):** persistir engajamento do
+post (views/likes/comments/duration/creator/data de publicação) -- hoje só
+`source_url`/`transcription_text` chegam ao banco.
+
+## 🔄 2026-10-08: Alembic configurado (branch `feature/ig-import-post`)
+
+`alembic>=1.13.0` estava no `pyproject.toml` desde a separação do projeto
+(commit `49f7f68` ou antes) mas nunca foi inicializado -- sem `migrations/`,
+sem baseline, schema real gerido só por `ALTER TABLE`/scripts manuais.
+Agora: `migrations/env.py` lê `settings.DATABASE_URL`; baseline
+(`86ae1c999810`) gerada contra um banco vazio e validada (`alembic check` →
+"No new upgrade operations"), banco real marcado via `alembic stamp
+--purge head` (sem rodar DDL nele, tabelas já existiam). **Achado no
+processo:** dois índices reais (`ix_documents_ig_pk`, `ix_chunks_text_tsv`
+GIN full-text, usado por `repository.search_documents`) e `documents.
+created_at NOT NULL` nunca estavam refletidos em `infra/db/models.py` --
+corrigido (índices viraram `index=True`/`Index(...)` nos models;
+`created_at` alinhado via `ALTER TABLE ... SET NOT NULL`, sem risco, já era
+sempre preenchido). Havia também uma `alembic_version` órfã (revisão
+`'0002'`, provavelmente resto do Alembic do minimax-video-factory
+original) -- removida pelo `--purge`. **Daqui pra frente: mudança de schema
+sempre via `alembic revision --autogenerate` + `alembic upgrade head`,
+nunca `ALTER TABLE` direto** (ver README, seção "Database migrations").
 
 ## 🔄 EM ANDAMENTO 2026-10-07: atualização completa (deps/Docker/MCPs/testes)
 
@@ -549,76 +637,24 @@ não reaberto pelo usuário para confirmação final — pendência.
 
 ---
 
-## 2026-10-07 — Mutex de GPU compartilhado com minimax-video-factory
+## 2026-10-07 — Mutex de GPU compartilhado com minimax-video-factory ✅
 
-Mesmo achado documentado em detalhe no HANDOFF do minimax-video-factory
-("Mutex de GPU compartilhado com insta_kb") — este é o espelho do lado
-insta_kb, resumido:
-
-- `infra/gpu_lock/gpu_lock.py`: módulo IDÊNTICO (duplicado, não
-  importado) ao `minimax_mcp/gpu_lock.py` do outro repo. `fcntl.flock`
-  sobre `GPU_LOCK_DIR/gpu.lock` (default `~/.gpu-lock`, bind-mounted em
-  `/var/lib/gpu-lock` nos serviços `api`/`worker`/`mcp`).
-- `_default_transcribe` (ig_worker) envolve a chamada ao Whisper com
-  `held(f"ig-worker transcribe {filepath}", timeout=1800)`. Falha soft
-  (`{"ok": false, "error": ...}`) se não conseguir o lock — não derruba
-  o worker nem perde a mensagem (vai pro fluxo normal de retry/DLQ).
-- `GET /gpu/status`, `POST /gpu/acquire`, `POST /gpu/release` na API REST
-  (porta 8084) — mesma forma, implementação independente do lado minimax
-  (que usa `@mcp.custom_route` do FastMCP em vez de FastAPI).
-
-**Validado nesta sessão, ponta a ponta de verdade:** `POST :8848/gpu/acquire`
-(minimax, processo totalmente separado) → `GET :8084/gpu/status` (aqui)
-reportou `held=true` com o holder certo → release → `free=true` de novo.
-Também validado com carga real: `GET /gpu/status` refletiu o lock
-**enquanto o worker transcrevia um post de verdade da fila** (`holder`
-= caminho do arquivo .mp4 sendo processado). 182 testes (+12 novos)
-passed; ruff/pyright/bandit limpos. Commit `a2d391f`. Commit irmão no
-minimax-video-factory: `c92ffee` (review disparado, resultado pendente
-no momento deste HANDOFF).
-
-⚠️ **Limitação aceita, registrada dos dois lados:** sem detector de lock
-órfão — se um processo morrer sem liberar (crash, `kill -9`), o lock
-fica preso até alguém apagar `~/.gpu-lock/gpu.lock`/`gpu.holder` à mão.
+`infra/gpu_lock/gpu_lock.py` (`fcntl.flock`, duplicado do mesmo módulo no
+minimax-video-factory, mesmo `~/.gpu-lock`) + `GET/POST /gpu/*` na API.
+Validado ponta a ponta (minimax acquire → insta_kb status → release) e sob
+carga real (worker transcrevendo). Commit `a2d391f`. Limitação aceita: sem
+detector de lock órfão (crash exige apagar `gpu.lock`/`gpu.holder` à mão).
 
 ---
 
-## 2026-10-07 — Ollama containerizado (host.docker.internal não funcionava)
+## 2026-10-07 — Ollama containerizado (host.docker.internal não funcionava) ✅
 
-Achado durante a Task 6 (matriz de testes, Step 5): `OLLAMA_URL=http://
-host.docker.internal:11434` (decisão da Task 4) **não é alcançável a
-partir da rede `insta-kb-net`** — testado de dentro de
-`devcontainer-worker-1`: timeout sempre. Comparando um container solto na
-bridge padrão do Docker (200 OK) contra um na `insta-kb-net` (timeout): o
-firewall do host deixa passar a bridge padrão, bloqueia a customizada. É
-exatamente o que o `.env` antigo descrevia — eu tinha avaliado esse
-comentário como desatualizado cedo demais, confirmando só com um container
-solto na bridge errada.
-
-**Consequência real:** o worker ficou preso em retry de "screen read
-failed" (chamada à Ollama pra descrever frame de vídeo) — um post chegou
-a falhar de verdade (`LLM generation failed: Connection timed out`)
-durante uma janela em que também coincidiu um render no minimax (ver
-detalhe completo do incidente no HANDOFF do minimax-video-factory).
-
-**Fix:** serviço `ollama` novo em `.devcontainer/docker-compose.yml`, na
-própria `insta-kb-net` — container-pra-container nunca cruza o firewall
-do host. Monta **read-only** `/home/ollama_models/.ollama` (133 GB, onde o
-`ollama serve` do host já guarda os modelos) — sem duplicar nem
-re-baixar nada. `OLLAMA_URL` dos 3 serviços trocado pra
-`http://ollama:11434`; `extra_hosts`/`host.docker.internal` removidos.
-Dois servidores Ollama agora coexistem (host + container) — mesma
-disputa de GPU que o mutex (`infra/gpu_lock`) já existe pra resolver, não
-um problema novo.
-
-**Validado 2026-10-07 ~18:02** — exigiu 2 fixes além do compose:
-(1) recriar api/worker/mcp (containers criados antes da troca ainda com
-a env antiga `host.docker.internal`); (2) **pinar `image:
-ollama/ollama:0.32.9`** — o `latest` (0.40+) migra o store pra
-`manifests-v2` e falha com o mount `:ro` (`mkdir ... read-only file
-system` → 404/400 em todo request). Com a mesma versão do host, todos os
-modelos ficam visíveis; worker drenando a fila com ingests reais
-(docs 3720+, 0 falhas).
+`host.docker.internal` não atravessa o firewall na rede custom
+`insta-kb-net` (só a bridge padrão). Fix: serviço `ollama` próprio nessa
+rede, montando (read-only) os modelos que já existem no host — sem
+duplicar nada. Exigiu pinar `ollama/ollama:0.32.9` (o `latest` quebra o
+mount `:ro`). Validado 2026-10-07 ~18:02, worker drenando com ingests
+reais, 0 falhas.
 
 ---
 

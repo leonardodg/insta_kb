@@ -233,6 +233,13 @@ def ingest_text(text: str, *, meta: IngestMeta | None = None) -> dict[str, Any]:
     ig_pk = meta.get("ig_pk")
     extra_tags = meta.get("extra_tags")
     raw_file_path = meta.get("raw_file_path")
+    write_vault = meta.get("write_vault", True)
+    creator = meta.get("creator")
+    views = meta.get("views")
+    likes = meta.get("likes")
+    comment_count = meta.get("comment_count")
+    duration_seconds = meta.get("duration_seconds")
+    published_at = meta.get("published_at")
 
     gen = llm.generate_structured(text, is_image=(doc_type == "image"))
     if not gen.get("ok"):
@@ -267,6 +274,12 @@ def ingest_text(text: str, *, meta: IngestMeta | None = None) -> dict[str, Any]:
             "llm_provider": gen.get("provider"),
             "llm_model": gen.get("model"),
             "ig_pk": ig_pk,
+            "creator": creator,
+            "views": views,
+            "likes": likes,
+            "comment_count": comment_count,
+            "duration_seconds": duration_seconds,
+            "published_at": published_at,
         }
         doc = db.save_document(
             session,
@@ -291,7 +304,10 @@ def ingest_text(text: str, *, meta: IngestMeta | None = None) -> dict[str, Any]:
     finally:
         session.close()
 
-    vault_result = vault.write_markdown_copy(doc_dict, VAULT_PATH)
+    if write_vault:
+        vault_result = vault.write_markdown_copy(doc_dict, VAULT_PATH)
+    else:
+        vault_result = {"ok": True, "skipped": True, "reason": "write_vault=False"}
     return {
         "ok": True,
         "document_id": doc_dict["id"],
