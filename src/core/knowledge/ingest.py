@@ -493,9 +493,6 @@ def _ingest_markdown_file(
     fm_tags: list[Any] = meta.get("tags") or []
     if isinstance(fm_tags, str):
         fm_tags = [t.strip() for t in fm_tags.split(",") if t.strip()]
-    aliases: list[Any] = meta.get("aliases") or []
-    if isinstance(aliases, str):
-        aliases = [aliases]
 
     summary = _extract_section(body, "Summary")
     if summary:

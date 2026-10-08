@@ -960,11 +960,13 @@ listados, faltavam os 3 de `/gpu/*`) -- corrigida.
   mesma coluna JSON sem schema próprio — achado ao documentar, registrado
   como gap conhecido (sem coluna pra saber qual modelo decidiu
   categoria/tipo/tags, só o generativo tem `llm_provider`/`llm_model`).
-- **Achado, não corrigido (pré-existente, não desta entrega)**:
-  `core/knowledge/ingest.py:_ingest_markdown_file` parseia `aliases` do
-  frontmatter YAML e nunca usa a variável — dead code de antes desta
-  sessão, fora do escopo do que foi tocado aqui, registrado pra quem for
-  mexer em import de markdown depois.
+- **Achado e removido**: `core/knowledge/ingest.py:_ingest_markdown_file`
+  parseava `aliases` do frontmatter YAML e nunca usava a variável.
+  Rastreado com `git log -S` até o commit original (`ac70e34`,
+  minimax-video-factory, 2026-08-07, antes do insta_kb existir) — a
+  própria mensagem do commit só menciona "title/url/tags", `aliases`
+  nunca fez parte da feature, nasceu morto. Zero outra referência no
+  projeto inteiro. Usuário confirmou remover; removido.
 
 Gates finais: `ruff`/`ruff format --check`/`pyright` limpos, `pytest -q`
 222 passed, `mkdocs build --strict` sem erro (só avisos de doc solta,
