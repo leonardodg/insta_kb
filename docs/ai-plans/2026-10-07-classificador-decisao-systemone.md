@@ -90,6 +90,11 @@ máquina Linux/CUDA — `ollama pull laya` falhou com
   | tev1:4b | 54% | 18% | 94% | 0.20s | 4.12s |
   | nimble:9b | 60% | 18% | 92% | 0.78s | 17.62s |
 
+  (números de uma rodada de 48 amostras; `docs/COMPARACAO_SYSTEMONE_2026-10-
+  08.md` foi sobrescrito depois por uma rodada de 129 -- ver "Continuação
+  2026-10-08" abaixo para os números finais, com o vocabulário já corrigido,
+  em `-v2.md`)
+
   **Leitura, não decisão ainda**: os dois ficaram abaixo do que eu
   esperava. Nimble é mais acurado em categoria (60% vs 54%) e bem mais
   lento em tags (17,6s vs 4,1s — 30 perguntas na mesma chamada). A
@@ -102,6 +107,46 @@ máquina Linux/CUDA — `ollama pull laya` falhou com
   demais. Acurácia de categoria também pode estar subestimada pelo ruído
   do próprio ground truth (ver nota do relatório). Nenhuma dessas eu testei
   ainda -- fica para quando o usuário voltar.
+
+### Continuação 2026-10-08 (causa raiz achada, decisão de modelo fechada)
+
+Hipótese (b) confirmada, SEM gastar GPU de novo — `scripts/
+analisar_systemone_raw.py` (threshold sweep) mostrou que subir o threshold
+até 0.9 não resolvia (precisão travava em ~19-21%). `scripts/
+simular_fusao_tags.py` isolou a causa real, reaproveitando o `raw` já
+coletado:
+
+1. **Sinônimo duplicado** competindo nas 30 candidatas (`tech`/`tecnologia`,
+   `ingles`/`idiomas`, `ia`/`ai`, `vegan`/`vegano`, `saude`/`saudavel`/
+   `healthy`, `cozinha`/`culinaria`/`cooking`/`food`/`foodie`).
+2. **`dicas`/`tutorial`/`aprendizagem`/`aprendizado`/`educacao` são tag de
+   FORMATO, não de ASSUNTO** — quase todo post de uma base de conhecimento
+   pessoal "ensina uma dica". Base rate do ground truth: 8-10%. Base rate do
+   modelo dizendo "sim": 42-56%. Não discriminam nada.
+
+Consertado em `avaliar_systemone.py` (`TAGS_CANDIDATAS` 30→15,
+`TAGS_SINONIMOS`/`TAGS_REMOVIDAS` novos) + `energia` remapeado de
+`financas` pra `casa` (6 docs reais conferidos no banco — energia solar
+residencial, não finanças). Rodada de CONFIRMAÇÃO real (não só simulada,
+123 amostras, fila do ComfyUI vazia o tempo todo):
+
+| modelo | acurácia categoria | melhor F1 de tags | latência categoria | latência tags | VRAM |
+|---|---|---|---|---|---|
+| tev1:4b | 63% | 52% (threshold 0,7) | 0,20s | 1,35s | ~4,5 GB |
+| nimble:9b | **70%** | 49% (threshold 0,9) | 0,26s | 1,70s | ~10 GB |
+
+Achado de brinde: a confusão `saude`↔`receitas` (5 docs, os dois modelos
+concordam — mousse de limão, brownie, tapioca) é o `lfm2:24b` antigo tendo
+categorizado errado, não o modelo novo errando — parte da "acurácia baixa"
+original era ruído do próprio ground truth.
+
+**Decisão do usuário: `nimble:9b` em produção**, threshold de tags `0,8`
+(equilíbrio entre os 0,9 de melhor F1 e manter cobertura de 83% em vez de
+78%). Critério: acurácia de categoria é a métrica principal (nimble +7pp) e
+a diferença de latência virou desprezível depois da limpeza de vocabulário
+(1,70s vs 1,35s) — o custo real da escolha é só VRAM (~10GB vs ~4,5GB),
+aceito dado que a GPU compartilhada (regra 7) já é gerenciada pelo
+`gpu_lock`.
 - Latência de uma chamada avulsa medida fora do harness (~25-30s) não bateu
   com a latência medida dentro do harness depois de aquecido (0.2-0.8s) --
   o custo alto da primeira chamada é carga do modelo (cold start), não

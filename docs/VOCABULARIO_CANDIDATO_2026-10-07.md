@@ -7,6 +7,31 @@ reproduzível rodando o script) + pesquisa de taxonomia de referência
 abaixo são julgamento de produto meu, não normalização mecânica; o que o
 script devolve é só a frequência normalizada por acento/caixa.
 
+> **Atualização 2026-10-08, com evidência de duas rodadas de comparação**
+> (`docs/COMPARACAO_SYSTEMONE_2026-10-08.md` e `-v2.md`): dois ajustes
+> corrigidos nesta revisão, os dois confirmados olhando os documentos reais
+> no banco, não só teoria —
+>
+> 1. **`energia` saiu de `financas` e foi pra `casa`.** Os 6 documentos reais
+>    (ids 1645/2637/2644/2658/2659/2664) são sobre energia solar residencial
+>    (telhado, placa solar, conta de luz) — nada a ver com finanças.
+> 2. **Tags fundidas por sinônimo** (`tech`/`tecnologia`, `ingles`/`idiomas`,
+>    `ia`/`ai`, `vegan`/`vegano`, `saude`/`saudavel`/`healthy`,
+>    `cozinha`/`culinaria`/`cooking`/`food`/`foodie` → `comida`) **e três
+>    removidas** (`dicas`, `tutorial`, `aprendizagem`/`aprendizado`/
+>    `educacao`): medido que o modelo dizia "sim" pra essas em 42-56% dos
+>    documentos enquanto o ground truth só as usava em 8-10% — não é
+>    sinônimo, é tag de FORMATO ("isto é uma dica") que é quase sempre
+>    verdade numa base de conhecimento pessoal, então não discrimina nada.
+>    Com os dois ajustes, precisão de tags subiu de ~15-16% pra 36-43%
+>    (ver `scripts/simular_fusao_tags.py` para a simulação, confirmada
+>    depois com uma rodada real na `-v2`).
+> 3. **Achado colateral**: a confusão `saude`↔`receitas` nos dois modelos
+>    (docs 3473/3598/3601/3638/3779) são receitas de verdade (mousse de
+>    limão, brownie, tapioca) que o `lfm2:24b` antigo categorizou errado
+>    como "saude" — ou seja, parte da "acurácia baixa" medida era o ground
+>    truth errado, não o modelo novo.
+
 ## 1. O que o banco mostra hoje (3.592 documentos)
 
 `categoria` não é coluna própria — vira tag `categoria:<nome>`
