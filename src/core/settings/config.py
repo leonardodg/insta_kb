@@ -79,11 +79,15 @@ class Settings(BaseSettings):
     OLLAMA_VISION_MODEL: str = "qwen2.5vl:7b"
 
     # -- Ollama systemone / decision models (infra/llm/systemone) --
-    # Sem default de modelo ainda: tev1:0.8b / tev1:4b / nimble:9b entram por
-    # parâmetro explícito até a comparação (docs/ai-plans/2026-10-07-
-    # classificador-decisao-systemone.md, task 5) decidir o vencedor.
     SYSTEMONE_URL: str = "http://localhost:11434"
     SYSTEMONE_TIMEOUT: float = 60.0
+    # nimble:9b venceu tev1:4b na comparação de 2026-10-08 (70% acurácia de
+    # categoria vs 63%, latência comparável depois da limpeza de vocabulário
+    # -- ver docs/ai-plans/2026-10-07-classificador-decisao-systemone.md).
+    SYSTEMONE_MODEL: str = "nimble:9b"
+    # 0.8 veio do threshold sweep da mesma comparação: equilíbrio entre o
+    # 0.9 de melhor F1 isolado e manter cobertura de 83% em vez de 78%.
+    SYSTEMONE_TAGS_THRESHOLD: float = 0.8
 
     # -- Obsidian export (infra/vault / core/knowledge) --
     VAULT_PATH: str = ""

@@ -104,14 +104,18 @@ class ProcessResult(TypedDict, total=False):
 
 class DocBuilt(TypedDict):
     """Retorno feliz dos builders `_build_video/_build_image_document`
-    (`built["text"]`, `built["categoria"]`). Discriminante `ok: Literal` --
-    depois de `if not built["ok"]: return`, pyright afunila para cá."""
+    (`built["text"]`). Discriminante `ok: Literal` -- depois de
+    `if not built["ok"]: return`, pyright afunila para cá.
+
+    Sem `categoria`: a visão não decide mais categoria (nem vídeo nem
+    imagem) -- quem decide é `core.knowledge.ingest._classificar`, uma vez
+    só, sobre o texto já montado. Ver docs/ai-plans/2026-10-07-
+    classificador-decisao-systemone.md."""
 
     ok: Literal[True]
     text: str
     lang: str
     doc_type: str
-    categoria: str | None
 
 
 class DocBuiltErr(TypedDict, total=False):

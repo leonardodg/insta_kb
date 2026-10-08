@@ -63,9 +63,9 @@ máquina Linux/CUDA — `ollama pull laya` falhou com
 | 4 | Vocabulário candidato: pesquisa web (taxonomias de bookmark/content apps) + extração de frequência de tags/categorias do banco → doc de revisão | ✅ |
 | 5 | Harness de comparação: tev1:4b vs nimble:9b contra posts já classificados pelo `lfm2:24b` (ground truth) — acurácia de categoria, precisão/cobertura de tags, latência | ✅ |
 | 4b | Snapshot "antes": `scripts/snapshot_classificacao.py` exporta categoria/tags atuais (geradas pelo `lfm2:24b`) para `output/`, para comparar com o pós-migração | ✅ |
-| 6 | Integração: tirar `categories=` de `generate_structured`; chamar `systemone_decide` à parte em `screen.py`/`ingest.py` para categoria/tipo/tags | ☐ |
-| 7 | Decidir se `systemone_decide` entra no `gpu_lock` compartilhado, com base na contenção observada na task 5 | ☐ |
-| 8 | Atualizar `docs/HANDOFF.md` com o modelo escolhido e os números da comparação | ☐ |
+| 6 | Integração: tirar `categories=`/`tags` de `generate_structured`; nova `core.knowledge.ingest._classificar` decide categoria/tipo/tags via systemone, uma vez, sobre o texto final (não mais por imagem) | ✅ |
+| 7 | `_classificar` entra no `gpu_lock` compartilhado (mesmo padrão do Whisper, timeout 1800s) -- nimble:9b usa ~10GB na mesma GPU do render | ✅ |
+| 8 | Atualizar `docs/HANDOFF.md` com o modelo escolhido e os números da comparação | ✅ |
 
 ## O que mudou
 
@@ -160,6 +160,73 @@ aceito dado que a GPU compartilhada (regra 7) já é gerenciada pelo
   classificacao-ia-2026-10-08.jsonl`: fotografia de categoria/tags do
   `lfm2:24b` em 3.592 documentos, para comparar "antes x depois" da task 6.
 
+### Tasks 6-7 (integração + gpu_lock), 2026-10-08
+
+**Achado que mudou o desenho da integração**: `categories` em produção
+NUNCA foi o meu vocabulário de 13 buckets minerado na task 4 -- é a lista
+DINÂMICA das coleções do Instagram do próprio usuário
+(`ig_sync.list_categories`, lida da API uma vez por processo). O
+vocabulário de 13 buckets serviu só pra comparar os modelos (precisa de
+vocabulário fixo pra medir acurácia); produção continua classificando
+contra as coleções reais do usuário.
+
+**categoria passa a ser decidida UMA VEZ, sobre o texto final** (não mais
+por imagem, antes da emenda) -- corrige de quebra um bug: vídeo nunca
+recebia categoria (`_build_video_document` sempre devolvia
+`"categoria": None`), só imagem passava pela visão. Agora os dois passam
+por `core.knowledge.ingest._classificar`.
+
+Mudanças:
+- `infra/llm/client.py`: `generate_structured`/`build_summary_prompt` não
+  pedem mais `categories`/`"tags"` (prompt perdeu o campo "tags" e a
+  instrução de categoria). `build_vision_prompt`/`describe_image`/
+  `parse_vision_reply` simplificados pra só `conteudo_principal` -- visão
+  descreve, não classifica mais. `coerce_categoria` continua existindo
+  (genérico, reusado agora por `_classificar`).
+- `core/knowledge/ingest.py`: `_classificar()` nova -- UMA chamada
+  `systemone_decide` com `tipo` + até 15 perguntas `noul` de tags +
+  `categoria` (se `categorias` foi passado), model=`settings.
+  SYSTEMONE_MODEL` (nimble:9b). `tipo` vira tag `tipo:<valor>` (mesmo
+  padrão de `categoria:<valor>`), escapando "outros" igual já fazia.
+- `core/contracts.py`: `DocBuilt` perdeu o campo `categoria` (não existe
+  mais nos builders de vídeo/imagem).
+- `workers/ig_worker.py`: `_build_video_document`/`_build_image_document`/
+  `_describe_one_image` não rastreiam mais categoria; `process_message`
+  sempre passa `categories=categories` pra `ingest` (a lógica antiga de
+  "já classificado pela visão, pula" foi removida -- não existe mais
+  classificação na visão).
+- **`gpu_lock`**: `_classificar` entra no lock compartilhado (`held(...,
+  timeout=1800)`), mesmo padrão do Whisper em `_default_transcribe` --
+  nimble:9b usa ~10GB de VRAM na mesma GPU de 12GB do render. Testado:
+  lock acquire/release limpo (sem arquivo preso depois da chamada real).
+
+**Regressão conhecida, aceita**: `core/knowledge/ingest._ingest_markdown_file`
+(importação de notas Obsidian) também pedia `"tags"` livres do
+`generate_structured` -- com o campo removido do prompt, markdown
+importado agora só herda as tags do frontmatter YAML, sem enriquecimento
+do modelo grande. Não tem vocabulário/categorias nesse pipeline pra plugar
+o systemone (seria uma feature nova, fora do pedido original), então ficou
+documentado aqui, não corrigido.
+
+**Teste real** (sem gravar no banco, só a classificação, fila do ComfyUI
+vazia):
+
+```python
+_classificar(
+    "Receita de brownie de chocolate com batata-doce...",
+    categorias=["Receitas", "Tecnologia", "Viagem"],
+)
+# {'categoria': 'Receitas', 'tipo': 'receita',
+#  'tags': ['receitas', 'comida', 'doces', 'bolo']}
+
+_classificar(
+    "Dica de segurança: use senha forte e ative 2FA em tudo.",
+    categorias=["Receitas", "Seguranca"],
+)
+# {'categoria': 'Seguranca', 'tipo': 'dica',
+#  'tags': ['tecnologia', 'seguranca']}
+```
+
 ## Descobertas
 
 - Laya requer MLX — fora de cogitação em Linux/CUDA (2026-10-07).
@@ -194,6 +261,22 @@ $ uv run pyright src/infra/llm/systemone.py
 
 $ uv run pytest -q
 219 passed in 2.74s
+```
+
+Tasks 6-7 (2026-10-08):
+
+```
+$ uv run ruff check src/ tests/ scripts/
+All checks passed!
+
+$ uv run ruff format --check src/ tests/ scripts/
+75 files already formatted
+
+$ uv run pyright
+0 errors, 0 warnings, 0 informations
+
+$ uv run pytest -q
+220 passed in 8.29s
 ```
 
 ## Em aberto

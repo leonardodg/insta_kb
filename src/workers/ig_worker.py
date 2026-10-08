@@ -139,8 +139,8 @@ def _build_video_document(
     Split out of `process_message` (which was tripping PLR0911/PLR0912/
     PLR0915) -- this is the whole "video" branch, pure and self-contained.
 
-    Returns {"ok": True, "text", "lang", "doc_type": "video", "categoria":
-    None} or {"ok": False, "error", "filepaths", ["permanent"]}.
+    Returns {"ok": True, "text", "lang", "doc_type": "video"} or
+    {"ok": False, "error", "filepaths", ["permanent"]}.
     """
     if transcribe is None:
         return {
@@ -212,7 +212,6 @@ def _build_video_document(
         "text": text,
         "lang": lang,
         "doc_type": "video",
-        "categoria": None,
     }
 
 
@@ -226,8 +225,7 @@ def _describe_one_image(
     `_build_image_document` to keep its branch count under control
     (PLR0912).
 
-    Returns {"ok": True, "piece", "categoria", "screen_text"} or
-    {"ok": False, "error"}.
+    Returns {"ok": True, "piece", "screen_text"} or {"ok": False, "error"}.
     """
     de = describe(fp)
     if not de.get("ok"):
@@ -242,7 +240,6 @@ def _describe_one_image(
     return {
         "ok": True,
         "piece": de.get("conteudo_principal") or de.get("text") or "",
-        "categoria": de.get("categoria"),
         "screen_text": screen_text,
     }
 
@@ -258,8 +255,8 @@ def _build_image_document(
     """Describe each image file (carousels included) and assemble the
     ingest text. Same split rationale as `_build_video_document`.
 
-    Returns {"ok": True, "text", "lang": "pt", "doc_type": "image",
-    "categoria"} or {"ok": False, "error", "filepaths"}.
+    Returns {"ok": True, "text", "lang": "pt", "doc_type": "image"} or
+    {"ok": False, "error", "filepaths"}.
     """
     if describe is None:
         return {
@@ -269,7 +266,6 @@ def _build_image_document(
         }
     pieces: list[str] = []
     escritos: list[str] = []
-    categoria = None
     imagens = [fp for fp in filepaths if classify_file(fp) == "image"]
     if not imagens:
         return {
@@ -293,8 +289,6 @@ def _build_image_document(
             logger.warning("descrição falhou em %s: %s", Path(fp).name, r["error"])
             continue
         pieces.append(r["piece"])
-        if categoria is None:
-            categoria = r["categoria"]
         if r["screen_text"]:
             escritos.append(r["screen_text"])
     if falhas and not pieces:
@@ -323,7 +317,6 @@ def _build_image_document(
         "text": text,
         "lang": "pt",
         "doc_type": "image",
-        "categoria": categoria,
     }
 
 
@@ -340,8 +333,10 @@ def process_message(  # noqa: PLR0913 -- 5 callables de IO ja sao Protocol (F4b)
     """Download -> transcribe/describe -> ingest. Pure; all IO injected.
 
     Videos transcribe the first downloaded file. Images/carousels describe
-    cada arquivo de IMAGEM e juntam os `conteudo_principal` num texto só. A
-    categoria da primeira foto vira a tag `categoria:<nome>`.
+    cada arquivo de IMAGEM e juntam os `conteudo_principal` num texto só.
+    Categoria/tipo/tags são decididos por `ingest` (via systemone), sobre o
+    texto já montado -- não mais pela visão por imagem, o que também
+    corrige vídeo nunca ter recebido categoria antes.
     """
     if not message:
         return {"status": "error", "error": "empty message"}
@@ -370,21 +365,13 @@ def process_message(  # noqa: PLR0913 -- 5 callables de IO ja sao Protocol (F4b)
             {"status": "error", **{k: v for k, v in built.items() if k != "ok"}},
         )
 
-    text, lang, doc_type, categoria = (
-        built["text"],
-        built["lang"],
-        built["doc_type"],
-        built["categoria"],
-    )
+    text, lang, doc_type = built["text"], built["lang"], built["doc_type"]
 
     extra_tags = (
         [f"colecao:{message['collection_name']}"]
         if message.get("collection_name")
         else None
     )
-    classified = bool(categoria) and categoria != "outros"
-    if classified:
-        extra_tags = (extra_tags or []) + [f"categoria:{categoria}"]
     text = strip_cta(text)
     title = clean_title(message.get("title"))
     ing = ingest(
@@ -399,7 +386,7 @@ def process_message(  # noqa: PLR0913 -- 5 callables de IO ja sao Protocol (F4b)
         ig_pk=message.get("ig_pk"),
         extra_tags=extra_tags,
         raw_file_path=filepaths[0],
-        categories=None if classified else categories,
+        categories=categories,
     )
     if not ing.get("ok"):
         return {
@@ -453,8 +440,9 @@ def _category_vocabulary() -> list[str]:
 
 
 def _default_describe(filepath: str) -> dict[str, Any]:
-    """Describe an image with the category vocabulary threaded in."""
-    return llm.describe_image(filepath, categories=_category_vocabulary())
+    """Describe an image. Categoria não entra mais aqui -- vision só
+    descreve; quem classifica é `ingest` (via systemone), à parte."""
+    return llm.describe_image(filepath)
 
 
 def _default_transcribe(filepath: str) -> dict[str, Any]:

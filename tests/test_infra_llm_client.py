@@ -121,16 +121,14 @@ def test_ancorar_codigo_strips_unanchored_inline():
 
 
 def test_parse_vision_reply_valid_json():
-    raw = '{"tipo": "receita", "categoria": "Receita", "conteudo_principal": "bolo"}'
+    raw = '{"conteudo_principal": "bolo"}'
     parsed = client.parse_vision_reply(raw)
     assert parsed["conteudo_principal"] == "bolo"
-    assert parsed["tipo"] == "receita"
 
 
 def test_parse_vision_reply_non_json_becomes_conteudo_principal():
     parsed = client.parse_vision_reply("texto livre sem json")
     assert parsed["conteudo_principal"] == "texto livre sem json"
-    assert parsed["tipo"] == "outros"
 
 
 def test_embed_calls_ollama_and_returns_vector(monkeypatch: pytest.MonkeyPatch):

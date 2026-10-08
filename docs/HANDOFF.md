@@ -818,3 +818,62 @@ corrigido nesta sessão — registrar como item real pro backlog do
 `docs/SOLID_AUDIT.md` ou equivalente: handlers que chamam LLM síncrono
 deveriam usar `run_in_threadpool`/`asyncio.to_thread`, ou o uvicorn
 precisa de mais de 1 worker.
+
+---
+
+## 2026-10-08 — classificador de decisão (systemone): categoria/tipo/tags saem do `lfm2:24b`
+
+Entrega completa (plano em `docs/ai-plans/2026-10-07-classificador-
+decisao-systemone.md`, commits `767a684`, `700397f` + o desta sessão):
+categoria, tipo e tags deixam de ser decididos pelo modelo generativo
+grande (`lfm2:24b`) e passam a ser decididos por um modelo de decisão
+dedicado via `/v1/systemone` do Ollama (**nimble:9b**, escolhido depois de
+comparar com `tev1:4b` em dados reais — 70% de acurácia de categoria vs
+63%, latência comparável depois de limpar o vocabulário de tags).
+
+**Causa raiz de uma precisão de tags inicialmente ruim (15-18%)**: não era
+threshold — eram sinônimo duplicado no vocabulário (`tech`/`tecnologia`
+etc.) e três tags de FORMATO (`dicas`/`tutorial`/`aprendizagem`) quase
+sempre verdadeiras neste corpus, que não discriminam nada. Corrigido:
+precisão real subiu pra 31-33%.
+
+**Mudança de arquitetura real**: categoria passa a ser decidida UMA VEZ,
+sobre o texto final já montado (`core.knowledge.ingest._classificar`), não
+mais pela visão por imagem — isso também conserta um bug que já existia:
+vídeo nunca recebia categoria antes (só imagem passava pela visão).
+`tipo` (receita/dica/meme/...) também ganhou persistência pela primeira
+vez, como tag `tipo:<valor>` — antes era gerado pela visão e descartado
+sem nenhum call site gravar o valor.
+
+`categories` continua sendo as coleções do Instagram do próprio usuário
+(`ig_sync.list_categories`, dinâmico) — não um vocabulário fixo meu. Tags
+usam vocabulário fixo novo, 15 candidatas (`core/knowledge/ingest.py:
+TAGS_CANDIDATAS`), minerado do histórico real do banco.
+
+**`gpu_lock`**: `_classificar` entra no lock compartilhado com o Whisper
+(mesmo timeout, 1800s) — nimble:9b usa ~10GB de VRAM na mesma GPU de 12GB
+do render do minimax-video-factory.
+
+**Regressão conhecida e aceita**: importação de markdown (Obsidian,
+`ingest_markdown`) perdeu o enriquecimento de tags livres do modelo
+grande — esse pipeline não tem vocabulário de categorias pra plugar o
+systemone, e criar um seria feature nova fora do pedido original. Só tags
+de frontmatter YAML sobrevivem lá agora.
+
+**Settings novos**: `SYSTEMONE_URL`, `SYSTEMONE_TIMEOUT`,
+`SYSTEMONE_MODEL` (default `nimble:9b`), `SYSTEMONE_TAGS_THRESHOLD`
+(default `0.8`).
+
+**Achado operacional à parte**: o update automático em background do
+driver Nvidia (595.91.07 → 595.99.02, enquanto o sistema rodava) quebrou
+`nvidia-smi`/`nvidia-persistenced` e bloqueou `docker start` de container
+novo que precisasse do device GPU — módulo do kernel em memória ficou
+desencontrado das bibliotecas em disco. Resolvido com reboot da máquina.
+
+Gates: `ruff check`/`ruff format --check` limpos, `pyright` 0 erros,
+`pytest -q` 220 passed. Teste real (sem gravar no banco) confirmou a
+classificação funcionando fim a fim contra o Ollama local.
+
+**Pendência**: nada bloqueante. Em aberto de verdade: o pedido do usuário
+de atualizar a skill `python-quality-standards` (`~/.agents/skills/`)
+segue sem conteúdo definido.

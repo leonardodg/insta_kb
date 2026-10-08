@@ -180,7 +180,11 @@ def test_process_message_video_no_content_is_permanent_failure():
     assert result.get("permanent") is True
 
 
-def test_process_message_image_describe_tags_category():
+def test_process_message_image_passes_categories_through_for_ingest_to_classify():
+    # Vision não decide mais categoria (nem imagem nem vídeo) -- quem
+    # classifica é `ingest` via systemone, sobre o texto já montado. Um
+    # `describe()` antigo que ainda devolvesse "categoria" (cache/versão
+    # anterior) deve ser ignorado, não quebrar nada.
     message = {"ig_pk": "2", "title": "Dica boa"}
 
     ingest_calls = {}
@@ -196,13 +200,14 @@ def test_process_message_image_describe_tags_category():
         describe=lambda fp: {
             "ok": True,
             "conteudo_principal": "conteúdo da imagem",
-            "categoria": "Receita",
+            "categoria": "Receita",  # ignorado de propósito, ver acima
         },
         ingest=fake_ingest,
+        categories=["Receitas", "Tech"],
     )
     assert result["status"] == "done"
-    assert "categoria:Receita" in ingest_calls["kwargs"]["extra_tags"]
-    assert ingest_calls["kwargs"]["categories"] is None  # already classified
+    assert ingest_calls["kwargs"]["categories"] == ["Receitas", "Tech"]
+    assert ingest_calls["kwargs"]["extra_tags"] is None
 
 
 def test_process_message_image_all_describe_fail():

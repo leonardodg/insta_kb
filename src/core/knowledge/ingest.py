@@ -13,6 +13,7 @@ seguem com import lazy (PLC0415): quem só consulta não paga o custo.
 
 from __future__ import annotations
 
+import logging
 import re
 from pathlib import Path
 from typing import Any, cast
@@ -23,8 +24,114 @@ from core.contracts import DocumentDraft
 from core.settings.config import settings
 from infra import db, vault
 from infra.llm import client as llm
+from infra.llm import systemone
+
+logger = logging.getLogger(__name__)
 
 VAULT_PATH = settings.VAULT_PATH or None
+
+# Quanto do texto final vira `state` do systemone. Mais generoso que o
+# teto de 800 caracteres usado no harness de comparação (docs/ai-plans/
+# 2026-10-07-classificador-decisao-systemone.md) -- aquele era pra rodar
+# rápido comparando modelos; em produção, nimble:9b tem 8194 de contexto
+# (medido via `ollama ps`), sobra espaço de verdade.
+ESTADO_MAX_CHARS = 3000
+
+# Vocabulário fixo de tipo, igual ao que já estava hardcoded no prompt de
+# visão antes desta migração (client.py:build_vision_prompt, removido de
+# lá). Agora decidido via systemone sobre o texto já montado -- funciona
+# pra vídeo também, não só imagem.
+TIPO_CANDIDATAS = [
+    "receita",
+    "dica",
+    "infografico",
+    "tutorial",
+    "noticia",
+    "meme",
+    "outros",
+]
+
+# Vocabulário fixo de tags, minerado do histórico real do banco (3.592
+# docs) + corrigido por duas rodadas de comparação real (docs/
+# COMPARACAO_SYSTEMONE_2026-10-08*.md): 30 candidatas -> 15, removendo
+# sinônimo duplicado e tags de FORMATO ("dicas"/"tutorial"/"aprendizagem")
+# que são quase sempre verdadeiras neste corpus e não discriminam nada.
+TAGS_CANDIDATAS = [
+    "receitas",
+    "tecnologia",
+    "idiomas",
+    "ia",
+    "vegano",
+    "saude",
+    "comida",
+    "linguagem",
+    "doces",
+    "seguranca",
+    "bolo",
+    "desenvolvimento",
+    "economia",
+    "nutricao",
+    "dieta",
+]
+
+
+def _classificar(texto: str, *, categorias: list[str] | None) -> dict[str, Any]:
+    """Decide categoria/tipo/tags via systemone (modelo de decisão dedicado,
+    não o `lfm2:24b` generativo) -- uma única chamada `/v1/systemone`.
+
+    `categorias` é o vocabulário dinâmico do chamador (as coleções do
+    Instagram do próprio usuário, por exemplo); `None` pula só a pergunta
+    de categoria, tipo e tags sempre rodam (são vocabulário fixo, não
+    dependem do chamador ter uma lista).
+
+    Nunca levanta: falha do systemone (incluindo timeout do `gpu_lock`) vira
+    {"categoria": None, "tipo": None, "tags": []} -- documentar sem
+    classificação é melhor que não documentar.
+
+    `gpu_lock`: `nimble:9b` (modelo padrão, `SYSTEMONE_MODEL`) usa ~10 GB de
+    VRAM na mesma GPU de 12 GB que o ComfyUI do minimax-video-factory usa
+    pra renderizar -- mesmo motivo/timeout do Whisper em
+    `workers.ig_worker._default_transcribe`.
+    """
+    # Lazy (PLC0415): mesma razão do Whisper em ig_worker -- só quem chama
+    # de verdade paga o import.
+    from infra.gpu_lock import GpuLockTimeout, held  # noqa: PLC0415
+
+    perguntas: dict[str, systemone.SystemOneQuestion] = {
+        "tipo": systemone.build_tipo_question(TIPO_CANDIDATAS),
+    }
+    if categorias:
+        perguntas["categoria"] = systemone.build_categoria_question(categorias)
+    perguntas_tags, chave_para_tag = systemone.build_tags_questions(TAGS_CANDIDATAS)
+    perguntas.update(perguntas_tags)
+
+    estado = {"conteudo": texto[:ESTADO_MAX_CHARS]}
+    try:
+        with held("ingest classify (systemone)", timeout=1800):
+            resultado = systemone.systemone_decide(
+                estado, perguntas, settings.SYSTEMONE_MODEL
+            )
+    except GpuLockTimeout as exc:
+        logger.warning("classificação via systemone: gpu_lock timeout: %s", exc)
+        return {"categoria": None, "tipo": None, "tags": []}
+    if not resultado["ok"]:
+        logger.warning("classificação via systemone falhou: %s", resultado.get("error"))
+        return {"categoria": None, "tipo": None, "tags": []}
+
+    respostas = resultado["answers"]
+    categoria = None
+    if categorias:
+        categoria = llm.coerce_categoria(
+            systemone.parse_choice(respostas, "categoria"), categorias
+        )
+    tipo = llm.coerce_categoria(
+        systemone.parse_choice(respostas, "tipo"), TIPO_CANDIDATAS
+    )
+    tags = systemone.parse_tags(
+        respostas, chave_para_tag, threshold=settings.SYSTEMONE_TAGS_THRESHOLD
+    )
+    return {"categoria": categoria, "tipo": tipo, "tags": tags}
+
 
 # `"---\nmeta\n---\nbody"`.split("---", 2) -- 3 parts means the leading and
 # closing frontmatter fences were both found.
@@ -83,10 +190,10 @@ def ingest_text(  # noqa: PLR0913 -- API publica kwargs do pipeline de ingestao
 ) -> dict[str, Any]:
     """Summarize+document `text` via the LLM and store it in the knowledge base.
 
-    `categories` asks the summary model to classify the content into that
-    vocabulary; the result lands as a `categoria:<name>` tag. Callers that
-    already know the category -- the Instagram worker does, for images, from
-    the vision model -- should leave it None instead of asking twice.
+    `categories` é o vocabulário de categoria (ex.: as coleções do
+    Instagram do usuário) -- usado para classificar via `systemone`
+    (`_classificar`), não pelo modelo generativo. `None` pula só a
+    categoria; tipo e tags sempre rodam (vocabulário fixo).
 
     `raw_file_path` é o arquivo de onde este texto saiu, quando ele foi
     preservado. Quem guarda a mídia precisa dela para achar o que
@@ -95,16 +202,18 @@ def ingest_text(  # noqa: PLR0913 -- API publica kwargs do pipeline de ingestao
     if not text or not text.strip():
         return {"ok": False, "error": "empty text"}
 
-    gen = llm.generate_structured(
-        text, is_image=(doc_type == "image"), categories=categories
-    )
+    gen = llm.generate_structured(text, is_image=(doc_type == "image"))
     if not gen.get("ok"):
         return {"ok": False, "stage": "llm", "error": gen.get("error")}
 
-    generated_tags = list(gen.get("tags") or [])
-    categoria = (gen.get("categoria") or "").strip()
+    classificacao = _classificar(text, categorias=categories)
+    generated_tags = list(classificacao["tags"])
+    categoria = (classificacao["categoria"] or "").strip()
     if categoria and categoria.lower() != "outros":
         generated_tags.append(f"categoria:{categoria}")
+    tipo = (classificacao["tipo"] or "").strip()
+    if tipo and tipo.lower() != "outros":
+        generated_tags.append(f"tipo:{tipo}")
 
     tags = list(dict.fromkeys([t for t in generated_tags + (extra_tags or []) if t]))
 

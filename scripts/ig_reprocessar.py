@@ -186,9 +186,7 @@ for did in IDS:
         falha_n += 1
         continue
 
-    gen = llm.generate_structured(
-        conteudo, is_image=(doc_type == "image"), categories=None
-    )
+    gen = llm.generate_structured(conteudo, is_image=(doc_type == "image"))
     dur = time.time() - t0
     if not gen.get("ok"):
         print(f"  FALHOU: {gen.get('error')}")

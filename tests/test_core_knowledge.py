@@ -55,6 +55,25 @@ def test_ingest_text_llm_failure_propagates(monkeypatch: pytest.MonkeyPatch):
     assert result == {"ok": False, "stage": "llm", "error": "boom"}
 
 
+def _fake_systemone_decide(
+    state: Any, questions: dict[str, Any], model: str
+) -> dict[str, Any]:
+    """Responde qualquer pergunta `choice`/`noul` de forma determinística:
+    `choice` escolhe "outros" se existir na lista, senão a primeira
+    opção; `noul` sempre "não". Suficiente para testar o encanamento
+    (ingest -> _classificar -> systemone_decide -> tags/categoria/tipo)
+    sem bater na rede."""
+    answers: dict[str, Any] = {}
+    for key, pergunta in questions.items():
+        if pergunta["type"] == "choice":
+            criterios = list(pergunta.get("criteria") or {})
+            escolha = "outros" if "outros" in criterios else next(iter(criterios), None)
+            answers[key] = {"type": "choice", "choice": escolha, "probabilities": {}}
+        elif pergunta["type"] == "noul":
+            answers[key] = {"type": "noul", "noul": 0.0}
+    return {"ok": True, "model": model, "answers": answers}
+
+
 def test_ingest_text_happy_path(monkeypatch: pytest.MonkeyPatch):
     def _generate(*_a: Any, **_k: Any) -> dict[str, Any]:
         return {
@@ -62,13 +81,12 @@ def test_ingest_text_happy_path(monkeypatch: pytest.MonkeyPatch):
             "resumo": "um resumo",
             "tutorial": "um tutorial",
             "objetivos": ["a"],
-            "tags": ["t1"],
-            "categoria": "outros",
             "provider": "ollama",
             "model": "lfm2:24b",
         }
 
     monkeypatch.setattr(knowledge.llm, "generate_structured", _generate)
+    monkeypatch.setattr(knowledge.systemone, "systemone_decide", _fake_systemone_decide)
 
     def _embed(_text: str, **_k: Any) -> list[float]:
         return [0.1, 0.2]
@@ -104,10 +122,68 @@ def test_ingest_text_happy_path(monkeypatch: pytest.MonkeyPatch):
     result = knowledge.ingest_text("conteúdo de teste", extra_tags=["colecao:Dev"])
     assert result["ok"] is True
     assert result["document_id"] == 1
-    assert "t1" in result["tags"]
     assert "colecao:Dev" in result["tags"]
+    # tipo "outros" não vira tag (mesma regra de categoria "outros")
+    assert not any(t.startswith("tipo:") for t in result["tags"])
     assert session.closed is True
     assert saved_kwargs["summary"] == "um resumo"
+
+
+def test_ingest_text_classifies_categoria_and_tipo_via_systemone(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    def _generate(*_a: Any, **_k: Any) -> dict[str, Any]:
+        return {"ok": True, "resumo": "r", "tutorial": "", "objetivos": []}
+
+    def _fake_decide(
+        state: Any, questions: dict[str, Any], model: str
+    ) -> dict[str, Any]:
+        answers: dict[str, Any] = {}
+        for key, pergunta in questions.items():
+            if key == "categoria":
+                answers[key] = {
+                    "type": "choice",
+                    "choice": "Receitas",
+                    "probabilities": {},
+                }
+            elif pergunta["type"] == "choice":
+                answers[key] = {
+                    "type": "choice",
+                    "choice": "tutorial",
+                    "probabilities": {},
+                }
+            else:
+                answers[key] = {"type": "noul", "noul": 0.0}
+        return {"ok": True, "model": model, "answers": answers}
+
+    def _embed(_text: str, **_k: Any) -> list[float]:
+        return [0.1]
+
+    def _get_session() -> FakeSession:
+        return FakeSession()
+
+    def fake_save_document(sess: Any, draft: Any, **kwargs: Any) -> FakeDoc:
+        saved_kwargs.update(draft)
+        return FakeDoc(**draft)
+
+    def _write_markdown_copy(doc: Any, path: Any) -> dict[str, Any]:
+        return {"ok": True}
+
+    monkeypatch.setattr(knowledge.llm, "generate_structured", _generate)
+    monkeypatch.setattr(knowledge.systemone, "systemone_decide", _fake_decide)
+    monkeypatch.setattr(knowledge.llm, "embed", _embed)
+    monkeypatch.setattr(knowledge.llm, "EMBEDDING_MODEL", "mxbai-embed-large")
+    monkeypatch.setattr(knowledge.db, "get_session", _get_session)
+
+    saved_kwargs: dict[str, Any] = {}
+
+    monkeypatch.setattr(knowledge.db, "save_document", fake_save_document)
+    monkeypatch.setattr(knowledge.vault, "write_markdown_copy", _write_markdown_copy)
+
+    result = knowledge.ingest_text("receita de bolo", categories=["Receitas", "Tech"])
+    assert result["ok"] is True
+    assert "categoria:Receitas" in result["tags"]
+    assert "tipo:tutorial" in result["tags"]
 
 
 def test_ingest_text_db_failure_rolls_back(monkeypatch: pytest.MonkeyPatch):

@@ -57,6 +57,7 @@ from core.knowledge.query import ask, reindex, search
 from core.settings.config import settings
 from infra import db, vault
 from infra.llm import client as llm
+from infra.llm import systemone
 
 __all__ = [
     "VAULT_PATH",
@@ -73,5 +74,6 @@ __all__ = [
     "reindex",
     "search",
     "settings",
+    "systemone",
     "vault",
 ]
