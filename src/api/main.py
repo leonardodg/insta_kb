@@ -20,6 +20,7 @@ rebuilds every embedding -- too easy to trigger by accident over HTTP).
 from __future__ import annotations
 
 from fastapi import FastAPI, Query
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from core.contracts import (
@@ -180,7 +181,9 @@ async def knowledge_search_endpoint(
 ) -> SearchOk | ErrResult:
     """Read-only. Returns the top-k most relevant documents (hybrid
     keyword+embedding ranking, see `infra.db.repository.search_documents`)."""
-    return knowledge.search(query, top_k=top_k)
+    # Threadpool: knowledge.search blocks on sync DB + embedding calls, and
+    # this process also serves /gpu/status on the same event loop.
+    return await run_in_threadpool(knowledge.search, query, top_k=top_k)
 
 
 @app.post(
@@ -194,7 +197,9 @@ async def knowledge_ask_endpoint(
 ) -> AskOk | ErrResult:
     """POST (not GET) because it makes an LLM call, not because it mutates
     any state -- same read-only contract as `knowledge_search` underneath."""
-    return knowledge.ask(query, top_k=top_k)
+    # Threadpool: knowledge.ask can block for up to LLM_TIMEOUT (900s) on a
+    # sync httpx call, and this process also serves /gpu/status/release.
+    return await run_in_threadpool(knowledge.ask, query, top_k=top_k)
 
 
 @app.get(
