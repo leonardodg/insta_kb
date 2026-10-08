@@ -13,21 +13,17 @@ infra.queue.queue, infra.instagram.ig_sync).
 from __future__ import annotations
 
 import logging
-import sys
-from pathlib import Path
 from typing import Any
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from infra import db
+from infra.instagram import ig_sync
+from infra.queue import queue as ig_queue
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(name)s %(levelname)s %(message)s",
 )
 log = logging.getLogger("ig_sync_bg")
-
-from infra import db  # noqa: E402
-from infra.instagram import ig_sync  # noqa: E402
-from infra.queue import queue as ig_queue  # noqa: E402
 
 if not ig_sync.IG_SESSIONID:
     log.error(ig_sync.SESSIONID_MISSING)

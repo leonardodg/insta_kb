@@ -22,16 +22,12 @@ Uso: `uv run python scripts/extrair_vocabulario.py`
 
 from __future__ import annotations
 
-import sys
 import unicodedata
 from collections import Counter
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from sqlalchemy import text
 
-from sqlalchemy import text  # noqa: E402
-
-from infra.db import get_session  # noqa: E402
+from infra.db import get_session
 
 TOP_N = 40
 

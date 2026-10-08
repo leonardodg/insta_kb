@@ -21,7 +21,6 @@ from __future__ import annotations
 import argparse
 import json
 import statistics
-import sys
 import time
 import unicodedata
 from collections import Counter
@@ -30,12 +29,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from sqlalchemy import text
 
-from sqlalchemy import text  # noqa: E402
-
-from infra.db import get_session  # noqa: E402
-from infra.llm import systemone  # noqa: E402
+from infra.db import get_session
+from infra.llm import systemone
 
 # -- Vocabulário candidato (docs/VOCABULARIO_CANDIDATO_2026-10-07.md) --
 

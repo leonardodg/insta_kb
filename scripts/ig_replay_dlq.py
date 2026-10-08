@@ -26,15 +26,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, cast
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from pika.adapters.blocking_connection import BlockingChannel
+from pika.spec import Basic
+
+from infra.queue import queue as ig_queue
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("replay")
-
-from pika.adapters.blocking_connection import BlockingChannel  # noqa: E402
-from pika.spec import Basic  # noqa: E402
-
-from infra.queue import queue as ig_queue  # noqa: E402
 
 APLICAR = "--aplicar" in sys.argv
 MORTA = f"{ig_queue.QUEUE}.dead"

@@ -18,15 +18,12 @@ Uso: `uv run python scripts/snapshot_classificacao.py`
 from __future__ import annotations
 
 import json
-import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from sqlalchemy import text
 
-from sqlalchemy import text  # noqa: E402
-
-from infra.db import get_session  # noqa: E402
+from infra.db import get_session
 
 CAMPOS = "id, source_url, ig_pk, title, tags, llm_provider, llm_model, created_at"
 

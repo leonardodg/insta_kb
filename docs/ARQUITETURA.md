@@ -38,7 +38,8 @@ graph TD
     db[("db — Postgres 16 + pgvector")]
     queue["queue — RabbitMQ (ig.saved + DLQ)"]
     ig["instagram — instagrapi"]
-    llm["llm — Ollama (chat/embed/vision)"]
+    llm["llm/client.py — Ollama (chat/embed/vision)"]
+    systemone["llm/systemone.py — /v1/systemone (nimble:9b, decisão)"]
     trans["transcriber — faster-whisper"]
     dl["downloader — yt-dlp"]
     gpu["gpu_lock — 1 job por vez"]
@@ -65,6 +66,9 @@ graph TD
   query --> db
   ingest --> db
   ingest --> llm
+  ingest -->|"_classificar: categoria/tipo/tags"| systemone
+  trans --> gpu
+  systemone --> gpu
   export --> vault
 ```
 
@@ -75,7 +79,7 @@ graph LR
   subgraph docker["Docker — rede insta-kb-net"]
     pg["Postgres 16 + pgvector :5433"]
     rmq["RabbitMQ :5673 (mgmt :15673)"]
-    oll["Ollama — lfm2:24b · mxbai-embed-large · qwen2.5vl:7b"]
+    oll["Ollama 0.40.0 — lfm2:24b · mxbai-embed-large · qwen2.5vl:7b · nimble:9b (/v1/systemone)"]
     api_c["api · uvicorn :8084"]
     mcp_c["mcp · streamable-http :8849"]
     wrk["worker · ig-worker"]
@@ -117,14 +121,15 @@ sequenceDiagram
   participant W as ig-worker (GPU)
   participant K as core.knowledge
   participant DB as Postgres + pgvector
-  participant U as MCP (15) / REST (10)
+  participant U as MCP (15) / REST (13)
 
   IG->>S: posts salvos (instagrapi, dedup ig_pk)
   S->>Q: publica 1 msg por post (durable)
   Note over Q: retry ×3 → ig.saved.dead (DLQ)
   Q->>W: consome um por vez
-  W->>W: vídeo → faster-whisper / imagem → vision LLM
-  W->>K: ingest_text (resumo + tutorial + tags)
+  W->>W: vídeo → faster-whisper / imagem → vision LLM (só descreve)
+  W->>K: ingest_text (resumo + tutorial via lfm2:24b)
+  K->>K: _classificar: categoria/tipo/tags via systemone (nimble:9b)
   K->>DB: chunks + embeddings (mxbai-embed-large)
   U->>DB: knowledge_search (RRF) / knowledge_ask (RAG)
   DB-->>U: resultados / resposta com fontes

@@ -27,6 +27,7 @@ theme:
 nav:
   - Home: index.md
   - Arquitetura: ARQUITETURA.md
+  - Data model: data-model/README.md
 
 # Internal working records live in docs/ for version control, not for the
 # published site (HANDOFF has local paths; the PLANO/REVISAO/SOLID files are

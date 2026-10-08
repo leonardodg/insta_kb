@@ -23,16 +23,14 @@ import logging
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from infra import db
+from infra.instagram import ig_sync
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(name)s %(levelname)s %(message)s",
 )
 log = logging.getLogger("catchall")
-
-from infra import db  # noqa: E402
-from infra.instagram import ig_sync  # noqa: E402
 
 PUBLICAR = "--publicar" in sys.argv
 DESTINO = Path("output/ig-sync-2026-08-18/catchall.json")
