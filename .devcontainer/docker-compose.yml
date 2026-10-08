@@ -39,6 +39,16 @@ services:
       - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
     volumes:
       - ${POSTGRES_DATA_DIR:-../.pgdata}:/var/lib/postgresql/data
+    # Sem isto, `depends_on` dos serviços abaixo só espera o container
+    # EXISTIR, não o Postgres aceitar conexão -- achado real (2026-10-08):
+    # worker caiu (Exited 1, AMQPConnectionError/connection refused) numa
+    # corrida de recreate onde ele conectou antes do broker abrir a porta.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-kb} -d ${POSTGRES_DB:-knowledge}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
 
   rabbitmq:
     image: rabbitmq:3-management
@@ -60,6 +70,12 @@ services:
       - "127.0.0.1:${RABBITMQ_MANAGEMENT_PORT:-15673}:15672"
     volumes:
       - ${RABBITMQ_DATA_DIR:-../.rabbitmq}:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
 
   # Ollama, containerized -- NOT host.docker.internal. First tried pointing
   # at the host's `ollama serve` process via host.docker.internal:11434;
@@ -95,6 +111,12 @@ services:
       OLLAMA_MAX_LOADED_MODELS: "1"
     volumes:
       - /home/ollama_models/.ollama:/root/.ollama:ro
+    healthcheck:
+      test: ["CMD-SHELL", "ollama list || exit 1"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+      start_period: 15s
     deploy:
       resources:
         reservations:
@@ -120,7 +142,13 @@ services:
       # No auth on the REST API (see docs/HANDOFF.md security review) --
       # 127.0.0.1 only, same reasoning as postgres/rabbitmq above.
       - "127.0.0.1:${API_PORT:-8084}:8000"
-    depends_on: [postgres, rabbitmq, ollama]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      ollama:
+        condition: service_healthy
     volumes:
       - ../:/app
       # Shared with minimax-video-factory's MCP server (same host path,
@@ -141,7 +169,13 @@ services:
       RABBITMQ_URL: amqp://${RABBITMQ_USER:-guest}:${RABBITMQ_PASS:-guest}@rabbitmq:5672/
       GPU_LOCK_DIR: /var/lib/gpu-lock
     command: /opt/venv/bin/python -m workers.ig_worker
-    depends_on: [postgres, rabbitmq, ollama]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      ollama:
+        condition: service_healthy
     volumes:
       - ../:/app
       - ${HOME}/.gpu-lock:/var/lib/gpu-lock
@@ -171,7 +205,13 @@ services:
     command: /opt/venv/bin/python -m mcp_server.server
     ports:
       - "127.0.0.1:${MCP_PORT:-8849}:8849"
-    depends_on: [postgres, rabbitmq, ollama]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      ollama:
+        condition: service_healthy
     volumes:
       - ../:/app
       - ${HOME}/.gpu-lock:/var/lib/gpu-lock
