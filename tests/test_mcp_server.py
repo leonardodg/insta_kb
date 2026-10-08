@@ -255,6 +255,95 @@ def test_ig_get_progress_missing_state_file_returns_empty(
 
 
 # ---------------------------------------------------------------------------
+# ig_import_post / ig_import_status
+# ---------------------------------------------------------------------------
+
+
+def test_ig_import_post_happy_path(monkeypatch: pytest.MonkeyPatch):
+    def fake_import_post(
+        url: str, *, forcar: bool, gerar_markdown: bool, manter_download: bool
+    ) -> dict[str, Any]:
+        return {"ok": True, "queued": True, "reused": False, "ig_pk": "123"}
+
+    monkeypatch.setattr(server.ig_import, "import_post", fake_import_post)
+
+    result = server.ig_import_post(
+        "https://www.instagram.com/p/ABC123/",
+        forcar=False,
+        gerar_markdown=True,
+        manter_download=True,
+    )
+    assert result == {"ok": True, "queued": True, "reused": False, "ig_pk": "123"}
+
+
+def test_ig_import_post_repassa_todos_os_parametros(monkeypatch: pytest.MonkeyPatch):
+    captured: dict[str, Any] = {}
+
+    def fake_import_post(
+        url: str, *, forcar: bool, gerar_markdown: bool, manter_download: bool
+    ) -> dict[str, Any]:
+        captured.update(
+            url=url,
+            forcar=forcar,
+            gerar_markdown=gerar_markdown,
+            manter_download=manter_download,
+        )
+        return {"ok": True, "queued": True, "reused": False, "ig_pk": "123"}
+
+    monkeypatch.setattr(server.ig_import, "import_post", fake_import_post)
+
+    server.ig_import_post(
+        "https://www.instagram.com/p/ABC123/",
+        forcar=True,
+        gerar_markdown=False,
+        manter_download=False,
+    )
+    assert captured == {
+        "url": "https://www.instagram.com/p/ABC123/",
+        "forcar": True,
+        "gerar_markdown": False,
+        "manter_download": False,
+    }
+
+
+def test_ig_import_post_propaga_erro(monkeypatch: pytest.MonkeyPatch):
+    def fake_import_post(
+        url: str, *, forcar: bool, gerar_markdown: bool, manter_download: bool
+    ) -> dict[str, Any]:
+        return {"ok": False, "error": "não foi possível resolver o link"}
+
+    monkeypatch.setattr(server.ig_import, "import_post", fake_import_post)
+
+    result = server.ig_import_post(
+        "https://www.instagram.com/p/invalido/",
+        forcar=False,
+        gerar_markdown=True,
+        manter_download=True,
+    )
+    assert result == {"ok": False, "error": "não foi possível resolver o link"}
+
+
+def test_ig_import_status_happy_path(monkeypatch: pytest.MonkeyPatch):
+    def fake_status(ig_pk: str) -> dict[str, Any]:
+        return {"ok": True, "ig_pk": ig_pk, "status": "done", "document_id": 1}
+
+    monkeypatch.setattr(server.ig_import, "status", fake_status)
+
+    result = server.ig_import_status("123")
+    assert result == {"ok": True, "ig_pk": "123", "status": "done", "document_id": 1}
+
+
+def test_ig_import_status_propaga_erro(monkeypatch: pytest.MonkeyPatch):
+    def fake_status(ig_pk: str) -> dict[str, Any]:
+        return {"ok": False, "error": "boom"}
+
+    monkeypatch.setattr(server.ig_import, "status", fake_status)
+
+    result = server.ig_import_status("123")
+    assert result == {"ok": False, "error": "boom"}
+
+
+# ---------------------------------------------------------------------------
 # Knowledge base tools
 # ---------------------------------------------------------------------------
 

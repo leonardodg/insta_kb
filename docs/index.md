@@ -10,14 +10,16 @@ plain language.
 
 - **[Arquitetura](ARQUITETURA.md)** — structure, stack and data-flow diagrams
   (Mermaid).
+- **[Data model](data-model/README.md)** — ER diagram and field-by-field
+  reference for `documents`/`chunks`/`embeddings` (Alembic-managed).
 - **[Repositório](https://github.com/leonardodg/insta_kb)** — README with the
-  quick start, the 15 MCP tools and the 10 REST endpoints.
+  quick start, the 17 MCP tools and the 13 REST endpoints.
 
 ## Interfaces
 
 | Surface | Port | What it is |
 |---|---|---|
-| MCP (streamable-http) | `:8849` | 15 tools for an AI agent — `.mcp.json` |
-| REST (FastAPI) | `:8084` | 10 endpoints, Swagger at `/docs`, ReDoc at `/redoc` |
+| MCP (streamable-http) | `:8849` | 17 tools for an AI agent — `.mcp.json` |
+| REST (FastAPI) | `:8084` | 13 endpoints, Swagger at `/docs`, ReDoc at `/redoc` |
 
 Both are thin wrappers over the same `core.knowledge` functions.

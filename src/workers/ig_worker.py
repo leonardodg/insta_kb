@@ -40,7 +40,8 @@ from __future__ import annotations
 import json
 import logging
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from datetime import datetime
 from pathlib import Path
 from typing import Any, cast
 
@@ -103,6 +104,7 @@ __all__ = [
     "classify_file",
     "default_download",
     "default_read_screen",
+    "discard_media",
     "download_targets",
     "existing_media",
     "extract_frames",
@@ -158,11 +160,18 @@ def _build_video_document(
 
     tela = ""
     descricao_video = ""
+    capa: str | None = None
     if read_screen is not None:
         rs = read_screen(filepaths[0])
         if rs.get("ok"):
             tela = (rs.get("text") or "").strip()
             descricao_video = (rs.get("descricao") or "").strip()
+            # `capa.jpg` é gravada ao lado do vídeo por `guardar_capa`
+            # (workers/screen.py), fora da lista de `filepaths` baixados --
+            # sem propagar o caminho aqui, `_discard_media`/`discard_media`
+            # nunca a apagam, e ela sobra em disco pra sempre mesmo com
+            # IG_DELETE_AFTER_INGEST=True (bug real, 2026-10-08).
+            capa = rs.get("capa")
         else:
             logger.warning("leitura de tela falhou: %s", rs.get("error"))
 
@@ -211,6 +220,7 @@ def _build_video_document(
         "text": text,
         "lang": lang,
         "doc_type": "video",
+        "capa": capa,
     }
 
 
@@ -370,6 +380,17 @@ def process_message(message: dict[str, Any], *, deps: ProcessDeps) -> ProcessRes
     )
     text = strip_cta(text)
     title = clean_title(message.get("title"))
+    published_at_raw = message.get("published_at")
+    published_at: datetime | None = None
+    if published_at_raw:
+        try:
+            published_at = datetime.fromisoformat(published_at_raw)
+        except ValueError:
+            logger.warning(
+                "ig_pk=%s: published_at inválido, ignorando: %r",
+                message.get("ig_pk"),
+                published_at_raw,
+            )
     ing = deps.ingest(
         text,
         meta={
@@ -383,6 +404,20 @@ def process_message(message: dict[str, Any], *, deps: ProcessDeps) -> ProcessRes
             "ig_pk": message.get("ig_pk"),
             "extra_tags": extra_tags,
             "raw_file_path": filepaths[0],
+            # Default True preserva o comportamento atual pra toda
+            # mensagem que não especificar isso (as de ig_sync_saved) --
+            # só ig_import_post manda este campo explicitamente.
+            "write_vault": message.get("write_vault", True),
+            # Metadados de engajamento -- já vêm na mensagem (ig_sync.
+            # to_messages), nenhuma chamada nova. `published_at` chega como
+            # string ISO (mensagem passa por JSON na fila); parseado aqui,
+            # não antes, porque só este ponto sabe que vai virar datetime.
+            "creator": message.get("owner_username"),
+            "views": message.get("views"),
+            "likes": message.get("likes"),
+            "comment_count": message.get("comment_count"),
+            "duration_seconds": message.get("duration_seconds"),
+            "published_at": published_at,
         },
     )
     if not ing.get("ok"):
@@ -392,29 +427,51 @@ def process_message(message: dict[str, Any], *, deps: ProcessDeps) -> ProcessRes
             "filepaths": filepaths,
         }
 
+    # `capa.jpg` (vídeo) é gravada fora de `filepaths` -- some aqui, só no
+    # retorno, pra discard_media/_discard_media a apagarem junto, sem
+    # afetar `raw_file_path`/`filepaths[0]` usados acima pro ingest.
+    capa = built.get("capa")
+    result_filepaths = [*filepaths, capa] if capa else filepaths
     return {
         "status": "done",
         "document_id": ing.get("document_id"),
         "kind": kind,
         "filepath": filepaths[0],
-        "filepaths": filepaths,
+        "filepaths": result_filepaths,
     }
 
 
-def _discard_media(res: Mapping[str, Any]) -> None:
-    """Apaga a mídia baixada, tenha a ingestão dado certo ou não.
+def discard_media(filepaths: Sequence[str | None]) -> None:
+    """Apaga cada caminho em `filepaths` (`unlink missing_ok=True`).
 
-    Só roda quando `IG_DELETE_AFTER_INGEST` é ligado explicitamente.
+    Não lê nenhuma config -- quem decide SE apaga é o chamador
+    (`_discard_media` pro worker em lote, `services.ig_import` pra
+    importação por link quando `manter_download=False`).
     """
-    if not IG_DELETE_AFTER_INGEST:
-        return
-    for fp in res.get("filepaths") or [res.get("filepath")]:
+    for fp in filepaths:
         if not fp:
             continue
         try:
             Path(fp).unlink(missing_ok=True)
         except OSError as exc:
             logger.warning("could not delete %s: %s", fp, exc)
+
+
+def _discard_media(
+    res: Mapping[str, Any], message: Mapping[str, Any] | None = None
+) -> None:
+    """Apaga a mídia baixada, tenha a ingestão dado certo ou não.
+
+    Sem `manter_download` na mensagem (o caso de `ig_sync_saved`), decide
+    só pela env var global `IG_DELETE_AFTER_INGEST`. Com `manter_download`
+    explícito (mensagens de `ig_import_post`), ele PREVALECE sobre a env
+    var global -- é o toggle por chamada.
+    """
+    manter = (message or {}).get("manter_download")
+    apagar = (not manter) if manter is not None else IG_DELETE_AFTER_INGEST
+    if not apagar:
+        return
+    discard_media(res.get("filepaths") or [res.get("filepath")])
 
 
 def _default_describe(filepath: str) -> dict[str, Any]:
@@ -469,12 +526,13 @@ def _on_work(ch: Any, method: Any, properties: Any, body: bytes) -> None:
         return
 
     message = parsed["message"]
+    force = bool(message.get("force"))
     session = db.get_session()
     try:
         already = db.document_exists(session, ig_pk=message.get("ig_pk"))
     finally:
         session.close()
-    if already:
+    if already and not force:
         logger.info("duplicate ig_pk=%s -> ack without processing", message["ig_pk"])
         safe_ack(ch, method)
         return
@@ -489,7 +547,7 @@ def _on_work(ch: Any, method: Any, properties: Any, body: bytes) -> None:
             ingest=knowledge.ingest_text,
         ),
     )
-    _discard_media(res)
+    _discard_media(res, message)
 
     if res["status"] == "done":
         logger.info(

@@ -277,6 +277,25 @@ def document_exists(
     return session.execute(stmt.limit(1)).first() is not None
 
 
+def get_document_by_ig_pk(session: Session, ig_pk: str) -> Document | None:
+    """O documento MAIS RECENTE já salvo para este ig_pk, se houver.
+
+    Usado pelo caminho idempotente/status de `services.ig_import` -- precisa
+    dos dados do documento (id/title/tags/...), não só do bool de
+    `document_exists`. `order_by(Document.id.desc())` é obrigatório: um
+    `ig_import_post(forcar=True)` cria um SEGUNDO documento com o mesmo
+    `ig_pk` sem apagar o antigo (mesmo padrão de `scripts/ig_reprocessar.py`
+    sem `--aplicar`), então sem ordenar, qual linha "ganha" fica a critério
+    da ordem física do Postgres -- não necessariamente a mais nova.
+    """
+    return session.execute(
+        select(Document)
+        .where(Document.ig_pk == ig_pk)
+        .order_by(Document.id.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+
+
 def list_ig_pks(session: Session) -> set[str]:
     """Every non-null ig_pk currently stored (used to skip re-publishing)."""
     rows = session.execute(

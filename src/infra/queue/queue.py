@@ -37,6 +37,14 @@ DLQ = f"{QUEUE}.dead"
 CONTROL_QUEUE = "ig.worker.command"
 MAX_ATTEMPTS = settings.IG_MAX_ATTEMPTS
 
+# Teto de níveis de prioridade do RabbitMQ pra esta fila -- a documentação do
+# RabbitMQ recomenda manter baixo (poucas filas internas por nível), não usar
+# a faixa completa (até 255). IMPORT_PRIORITY é o nível usado só por
+# `services.ig_import.import_post` pra furar a fila; publicações normais
+# (`ig_sync_saved`) ficam no default 0.
+MAX_PRIORITY = 10
+IMPORT_PRIORITY = 10
+
 REQUIRED_KEYS = {
     "ig_pk",
     "media_type",
@@ -107,20 +115,31 @@ def declare(channel: Any) -> None:
     channel.queue_declare(
         queue=QUEUE,
         durable=True,
-        arguments={"x-dead-letter-exchange": "", "x-dead-letter-routing-key": DLQ},
+        arguments={
+            "x-dead-letter-exchange": "",
+            "x-dead-letter-routing-key": DLQ,
+            "x-max-priority": MAX_PRIORITY,
+        },
     )
     channel.queue_declare(queue=DLQ, durable=True)
     channel.queue_declare(queue=CONTROL_QUEUE, durable=False)
 
 
-def publish(channel: Any, message: dict[str, Any]) -> None:
-    """Publish a durable message to ig.saved with attempts=0."""
+def publish(channel: Any, message: dict[str, Any], *, priority: int = 0) -> None:
+    """Publish a durable message to ig.saved with attempts=0.
+
+    `priority` (0-`MAX_PRIORITY`) só importa pra fila entregar fora de ordem
+    -- publicações normais (`ig_sync_saved`) usam o default 0; só
+    `services.ig_import.import_post` publica com `IMPORT_PRIORITY`.
+    """
     body = json.dumps(message, ensure_ascii=False).encode("utf-8")
     channel.basic_publish(
         exchange="",
         routing_key=QUEUE,
         body=body,
-        properties=pika.BasicProperties(delivery_mode=2, headers={"attempts": 0}),
+        properties=pika.BasicProperties(
+            delivery_mode=2, headers={"attempts": 0}, priority=priority
+        ),
     )
 
 

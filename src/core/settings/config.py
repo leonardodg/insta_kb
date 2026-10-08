@@ -96,7 +96,14 @@ class Settings(BaseSettings):
     SYSTEMONE_TAGS_THRESHOLD: float = 0.8
 
     # -- Obsidian export (infra/vault / core/knowledge) --
-    VAULT_PATH: str = ""
+    # Vazio não significa "sem exportar" -- significa "exportar pra dentro
+    # do projeto". Antes o default era "" e todo chamador (ig-worker,
+    # ingest_video/ingest_audio/ingest_markdown, e a importação por link)
+    # pulava a escrita do .md silenciosamente quando ninguém configurava
+    # VAULT_PATH. "output/vault" garante que sempre existe um destino --
+    # relativo ao CWD do processo (igual a todo outro path relativo deste
+    # Settings), e já coberto pela regra `output/` do .gitignore.
+    VAULT_PATH: str = "output/vault"
 
     # -- Instagram enumeration (infra/instagram) --
     IG_SESSIONID: str = ""
