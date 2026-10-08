@@ -90,7 +90,7 @@ The difference here is infrastructure, not just surface area:
 | **Postgres 16 + pgvector** | Source of truth: documents, chunks, embeddings |
 | **SQLAlchemy 2** | ORM access to Postgres |
 | **RabbitMQ** | Durable queue (`ig.saved`) + dead-letter queue + a worker-control channel |
-| **Ollama** (`lfm2:24b`, `mxbai-embed-large`, `qwen2.5vl:7b`) | Local summarization, embeddings, and image description |
+| **Ollama** (`lfm2:24b`, `mxbai-embed-large`, `qwen2.5vl:7b`, `nimble:9b`) | Local summarization, embeddings, image description, and category/type/tags classification (systemone) |
 
 ### Ingestion
 | Technology | Role |
@@ -161,8 +161,8 @@ rendered on the **[docs site](https://leonardodg.github.io/insta_kb/ARQUITETURA/
 |---|---|
 | Docker + Compose | Postgres (pgvector image) + RabbitMQ |
 | [uv](https://docs.astral.sh/uv/) | Dependency management, Python ≥ 3.14 |
-| [Ollama](https://ollama.com/) | Running on the host, with `lfm2:24b`, `mxbai-embed-large`, `qwen2.5vl:7b` pulled |
-| Instagram session | `IG_SESSIONID` cookie value from a logged-in browser (DevTools → Application → Cookies) |
+| [Ollama](https://ollama.com/) | Running, with **all 4** models pulled: `lfm2:24b` (summary/tutorial), `mxbai-embed-large` (embeddings), `qwen2.5vl:7b` (vision), `nimble:9b` (systemone — category/type/tags). ⚠️ Missing a model does **not** crash anything — every call site fails soft (`{"ok": False, ...}`) and the pipeline keeps running with that piece silently empty (e.g. without `nimble:9b`, every document gets ingested with `tags=[]`/no category, for weeks, with nothing visibly wrong). Pull all four before your first real run: `ollama pull lfm2:24b mxbai-embed-large qwen2.5vl:7b nimble:9b`. |
+| Instagram session | `IG_SESSIONID` cookie value from a logged-in browser (DevTools → Application → Cookies). Expires periodically — symptom in the worker log is `instagrapi.exceptions.LoginRequired` / `401` on `graphql/query/`, posts landing in the DLQ after 3 attempts, **not** a rate-limit error. |
 
 ### Installation
 
@@ -342,15 +342,20 @@ RABBITMQ_QUEUE=ig.saved
 
 # Instagram — session cookie, never a password
 IG_SESSIONID=
-IG_WORKER_MIN_INTERVAL=0    # seconds between posts; default is 0 (as fast as
-                             # possible). Two full scans in an hour got 429s and
-                             # dropped collections from the listing in practice
-                             # — a production run used 90 for ~40 posts/hour.
+IG_WORKER_MIN_INTERVAL=90   # seconds between posts (floor, timed from the
+                             # start of each message). Two full scans in an
+                             # hour got 429s and dropped collections from the
+                             # listing in practice — 90 gives ~40 posts/hour
+                             # and runs unattended without hitting that limit.
+                             # Don't set this to 0 for a long/batch run.
 
-# Local LLM (Ollama, must be running on the host)
+# Local LLM (Ollama, must be running on the host) -- pull all 4 before the
+# first real run, or the matching feature silently stops working instead
+# of erroring (see "Prerequisites" above for exactly what breaks without each).
 LLM_MODEL=lfm2:24b
 EMBEDDING_MODEL=mxbai-embed-large
 OLLAMA_VISION_MODEL=qwen2.5vl:7b
+SYSTEMONE_MODEL=nimble:9b
 ```
 
 The non-default ports (`5433`, `5673`, `15673`) exist specifically so this
