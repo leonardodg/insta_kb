@@ -74,8 +74,9 @@ def ig_sync_saved(
     reprocessar: bool = Field(
         default=False,
         description=(
-            "Reenfileira TUDO, inclusive o que já está no banco. "
-            "O padrão (False) publica só os ig_pk novos."
+            "Reenfileira TUDO, inclusive o que já está no banco "
+            "(padrão: False -- publica só os ig_pk novos). "
+            "Booleano: True ou False, não 1/0."
         ),
     ),
 ) -> dict[str, Any]:
@@ -146,7 +147,8 @@ def ig_worker_stop() -> ControlCommandOk | ErrResult:
 @mcp.tool()
 def ig_get_progress(
     last_n: int = Field(
-        default=10, description="Quantos últimos resultados processados mostrar"
+        default=10,
+        description="Quantos últimos resultados processados mostrar (padrão: 10)",
     ),
 ) -> ProgressOk | ErrResult:
     """Mostra os últimos N posts do Instagram processados pelo ig-worker
@@ -156,21 +158,28 @@ def ig_get_progress(
 
 @mcp.tool()
 def ig_import_post(
-    url: str = Field(description="Link do post do Instagram a importar"),
+    url: str = Field(description="Link do post do Instagram a importar (obrigatório)"),
     forcar: bool = Field(
         default=False,
         description=(
             "Reimportar mesmo se já existir um documento com esse post "
-            "(publica de novo, cria um novo documento)"
+            "(publica de novo, cria um novo documento). Padrão: False. "
+            "Booleano: True ou False, não 1/0."
         ),
     ),
     gerar_markdown: bool = Field(
         default=True,
-        description="Gravar também uma cópia .md legível em VAULT_PATH",
+        description=(
+            "Gravar também uma cópia .md legível em VAULT_PATH. Padrão: True. "
+            "Booleano: True ou False, não 1/0."
+        ),
     ),
     manter_download: bool = Field(
         default=True,
-        description="Manter o arquivo de mídia baixado no disco após ingerir",
+        description=(
+            "Manter o arquivo de mídia baixado no disco após ingerir. "
+            "Padrão: True. Booleano: True ou False, não 1/0."
+        ),
     ),
 ) -> ImportPostOk | ErrResult:
     """Importa um post do Instagram a partir do link (não precisa estar em
@@ -188,7 +197,7 @@ def ig_import_post(
 
 @mcp.tool()
 def ig_import_status(
-    ig_pk: str = Field(description="ig_pk devolvido por ig_import_post"),
+    ig_pk: str = Field(description="ig_pk devolvido por ig_import_post (obrigatório)"),
 ) -> ImportStatusOk | ErrResult:
     """Consulta se um post publicado por `ig_import_post` já foi processado
     (`status='done'`, com `document_id`/`title`/`tags`) ou ainda não
@@ -205,13 +214,18 @@ def ig_import_status(
 
 @mcp.tool()
 def knowledge_ingest_text(
-    text: str = Field(description="Texto/transcrição já pronta para processar"),
-    source_url: str | None = Field(
-        default=None, description="URL de origem, se houver"
+    text: str = Field(
+        description="Texto/transcrição já pronta para processar (obrigatório)"
     ),
-    title: str | None = Field(default=None, description="Título do documento"),
+    source_url: str | None = Field(
+        default=None, description="URL de origem, se houver (padrão: None)"
+    ),
+    title: str | None = Field(
+        default=None, description="Título do documento (padrão: None)"
+    ),
     platform: str = Field(
-        default="manual", description="Origem: manual, instagram, youtube, podcast"
+        default="manual",
+        description=('Origem: manual, instagram, youtube, podcast (padrão: "manual")'),
     ),
 ) -> dict[str, Any]:
     """Gera resumo+tutorial via LLM local e salva um texto/transcrição já pronto
@@ -225,14 +239,23 @@ def knowledge_ingest_text(
 @mcp.tool()
 def knowledge_ingest_markdown(
     path: str = Field(
-        description="Arquivo .md ou diretório (ex.: caminho do Obsidian) a importar"
+        description=(
+            "Arquivo .md ou diretório (ex.: caminho do Obsidian) a importar "
+            "(obrigatório)"
+        )
     ),
     recursive: bool = Field(
-        default=False, description="Se path for diretório, incluir subdiretórios"
+        default=False,
+        description=(
+            "Se path for diretório, incluir subdiretórios (padrão: False). "
+            "Booleano: True ou False, não 1/0."
+        ),
     ),
     doc_type: str = Field(
         default="document",
-        description="Tipo do documento na base (ex.: document, tutorial)",
+        description=(
+            'Tipo do documento na base (ex.: document, tutorial). Padrão: "document"'
+        ),
     ),
 ) -> dict[str, Any]:
     """Importa um ou mais arquivos markdown (ex.: tutoriais do Obsidian) para a
@@ -245,10 +268,15 @@ def knowledge_ingest_markdown(
 
 @mcp.tool()
 def knowledge_ingest_video(
-    url: str = Field(description="URL do vídeo (Instagram Reel, YouTube, etc.)"),
-    browser: str = Field(default="chrome", description="Navegador para cookies"),
+    url: str = Field(
+        description="URL do vídeo (Instagram Reel, YouTube, etc.) (obrigatório)"
+    ),
+    browser: str = Field(
+        default="chrome", description='Navegador para cookies (padrão: "chrome")'
+    ),
     whisper_model: str = Field(
-        default=settings.WHISPER_MODEL, description="Tamanho do modelo Whisper"
+        default=settings.WHISPER_MODEL,
+        description=f'Tamanho do modelo Whisper (padrão: "{settings.WHISPER_MODEL}")',
     ),
 ) -> dict[str, Any]:
     """Baixa, transcreve e documenta um vídeo na base de conhecimento (resumo +
@@ -265,13 +293,17 @@ def knowledge_ingest_video(
 @mcp.tool()
 def knowledge_ingest_audio(
     path_or_url: str = Field(
-        description="Caminho local de um áudio/podcast, ou URL para baixar"
+        description=(
+            "Caminho local de um áudio/podcast, ou URL para baixar (obrigatório)"
+        )
     ),
     browser: str = Field(
-        default="chrome", description="Navegador para cookies (se for URL)"
+        default="chrome",
+        description='Navegador para cookies, se for URL (padrão: "chrome")',
     ),
     whisper_model: str = Field(
-        default=settings.WHISPER_MODEL, description="Tamanho do modelo Whisper"
+        default=settings.WHISPER_MODEL,
+        description=f'Tamanho do modelo Whisper (padrão: "{settings.WHISPER_MODEL}")',
     ),
 ) -> dict[str, Any]:
     """Transcreve e documenta um áudio/podcast na base de conhecimento (resumo +
@@ -288,9 +320,13 @@ def knowledge_ingest_audio(
 @mcp.tool()
 def knowledge_search(
     query: str = Field(
-        description="Termo ou pergunta para buscar na base de conhecimento"
+        description=(
+            "Termo ou pergunta para buscar na base de conhecimento (obrigatório)"
+        )
     ),
-    top_k: int = Field(default=5, description="Número máximo de resultados"),
+    top_k: int = Field(
+        default=5, description="Número máximo de resultados (padrão: 5)"
+    ),
 ) -> SearchOk | ErrResult:
     """Busca na base de conhecimento (palavra-chave + semântica) e retorna os
     documentos mais relevantes."""
@@ -300,9 +336,13 @@ def knowledge_search(
 @mcp.tool()
 def knowledge_ask(
     query: str = Field(
-        description="Pergunta em linguagem natural sobre o que já foi salvo"
+        description=(
+            "Pergunta em linguagem natural sobre o que já foi salvo (obrigatório)"
+        )
     ),
-    top_k: int = Field(default=3, description="Quantos documentos usar como contexto"),
+    top_k: int = Field(
+        default=3, description="Quantos documentos usar como contexto (padrão: 3)"
+    ),
 ) -> AskOk | ErrResult:
     """Responde a uma pergunta usando RAG sobre a base de conhecimento (busca + LLM)."""
     return knowledge.ask(query, top_k=top_k)
@@ -312,7 +352,10 @@ def knowledge_ask(
 def knowledge_reindex(
     embedding_model: str | None = Field(
         default=None,
-        description="Modelo de embedding a usar (default: EMBEDDING_MODEL)",
+        description=(
+            "Modelo de embedding a usar (padrão: None -- usa "
+            f'settings.EMBEDDING_MODEL, hoje "{settings.EMBEDDING_MODEL}")'
+        ),
     ),
 ) -> ReindexOk | ErrResult:
     """Recalcula chunks e embeddings de todos os documentos (use após trocar de
@@ -322,16 +365,28 @@ def knowledge_reindex(
 
 @mcp.tool()
 def kb_list_documents(
-    limit: int = Field(default=20, description="Quantos documentos por página"),
-    offset: int = Field(default=0, description="Quantos documentos pular"),
+    limit: int = Field(
+        default=20, description="Quantos documentos por página (padrão: 20)"
+    ),
+    offset: int = Field(default=0, description="Quantos documentos pular (padrão: 0)"),
     platform: str | None = Field(
         default=None,
-        description="Filtra por origem (ex.: instagram, youtube, manual)",
+        description=(
+            "Filtra por origem (ex.: instagram, youtube, manual). "
+            "Padrão: None (sem filtro)"
+        ),
     ),
     doc_type: str | None = Field(
-        default=None, description="Filtra por categoria (video, audio, text, markdown)"
+        default=None,
+        description=(
+            "Filtra por categoria (video, audio, text, markdown). "
+            "Padrão: None (sem filtro)"
+        ),
     ),
-    tag: str | None = Field(default=None, description="Filtra por uma tag exata"),
+    tag: str | None = Field(
+        default=None,
+        description="Filtra por uma tag exata. Padrão: None (sem filtro)",
+    ),
 ) -> ListDocumentsOk | ErrResult:
     """Lista o catálogo completo de documentos (paginado, mais recente
     primeiro), com filtros por categoria/origem/tag -- navegue por tudo que
@@ -346,12 +401,18 @@ def kb_list_documents(
 def kb_export_search(
     query: str | None = Field(
         default=None,
-        description="Texto para buscar em título/resumo/conteúdo (opcional)",
+        description=(
+            "Texto para buscar em título/resumo/conteúdo. "
+            "Padrão: None (sem busca por texto)"
+        ),
     ),
     ids: list[int] | None = Field(
-        default=None, description="IDs diretos dos documentos (opcional)"
+        default=None,
+        description="IDs diretos dos documentos. Padrão: None (não filtra por id)",
     ),
-    limit: int = Field(default=20, description="Número máximo de resultados"),
+    limit: int = Field(
+        default=20, description="Número máximo de resultados (padrão: 20)"
+    ),
 ) -> ExportSearchOk | ErrResult:
     """Lista documentos para export -- por IDs, por busca, ou os mais recentes.
     Não grava nada; use a lista para confirmar e depois chamar kb_export."""
@@ -362,13 +423,15 @@ def kb_export_search(
 def kb_export(
     ids: list[int] = Field(
         description=(
-            "IDs dos documentos a exportar (confirme antes com kb_export_search)"
+            "IDs dos documentos a exportar (confirme antes com kb_export_search). "
+            "Obrigatório."
         )
     ),
     output_dir: str = Field(
         default="output/kb-export/",
         description=(
-            "Diretório de destino dos .md (os arquivos caem em <output_dir>/Knowledge/)"
+            "Diretório de destino dos .md (os arquivos caem em "
+            '<output_dir>/Knowledge/). Padrão: "output/kb-export/"'
         ),
     ),
 ) -> ExportDocumentsOk | ErrResult:
