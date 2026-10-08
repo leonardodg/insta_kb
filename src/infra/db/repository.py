@@ -20,7 +20,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
-from core.contracts import DocumentDraft, Embedder
+from core.contracts import CatalogFilters, DocumentDraft, Embedder
 from core.settings.config import settings
 from infra.db.models import Chunk, Document, Embedding
 
@@ -285,13 +285,7 @@ def list_ig_pks(session: Session) -> set[str]:
     return {pk for (pk,) in rows if pk is not None}
 
 
-def _apply_catalog_filters(
-    stmt: Any,
-    *,
-    platform: str | None,
-    doc_type: str | None,
-    tag: str | None,
-):
+def _apply_catalog_filters(stmt: Any, filters: CatalogFilters):
     """Shared WHERE clauses for `count_documents`/`list_documents` -- kept
     in one place so the two can never drift (e.g. count matching more rows
     than the page actually returns).
@@ -300,42 +294,31 @@ def _apply_catalog_filters(
     containment operator -- `cast(..., JSONB)` is the standard way to query
     a `json` column as if it were `jsonb` without a migration.
     """
-    if platform:
-        stmt = stmt.where(Document.platform == platform)
-    if doc_type:
-        stmt = stmt.where(Document.type == doc_type)
-    if tag:
-        stmt = stmt.where(cast(Document.tags, JSONB).contains([tag]))
+    if filters.platform:
+        stmt = stmt.where(Document.platform == filters.platform)
+    if filters.doc_type:
+        stmt = stmt.where(Document.type == filters.doc_type)
+    if filters.tag:
+        stmt = stmt.where(cast(Document.tags, JSONB).contains([filters.tag]))
     return stmt
 
 
-def count_documents(
-    session: Session,
-    *,
-    platform: str | None = None,
-    doc_type: str | None = None,
-    tag: str | None = None,
-) -> int:
+def count_documents(session: Session, filters: CatalogFilters | None = None) -> int:
     """Total documents matching the filters. Backs pagination for
     `list_documents` -- callers need the full count to compute `has_more`
     without loading every row."""
     stmt = _apply_catalog_filters(
-        select(func.count(Document.id)),
-        platform=platform,
-        doc_type=doc_type,
-        tag=tag,
+        select(func.count(Document.id)), filters or CatalogFilters()
     )
     return session.execute(stmt).scalar_one()
 
 
-def list_documents(  # noqa: PLR0913 -- filtros do catalogo sao todos opcionais
+def list_documents(
     session: Session,
     *,
     limit: int = 20,
     offset: int = 0,
-    platform: str | None = None,
-    doc_type: str | None = None,
-    tag: str | None = None,
+    filters: CatalogFilters | None = None,
 ) -> list[Document]:
     """Paginated catalog of every document, newest first, optionally
     filtered by platform (instagram/youtube/manual/...), doc type
@@ -345,9 +328,7 @@ def list_documents(  # noqa: PLR0913 -- filtros do catalogo sao todos opcionais
     "latest N" mode doesn't paginate past its `limit`."""
     stmt = _apply_catalog_filters(
         select(Document).order_by(Document.created_at.desc()),
-        platform=platform,
-        doc_type=doc_type,
-        tag=tag,
+        filters or CatalogFilters(),
     )
     stmt = stmt.limit(limit).offset(offset)
     return list(session.execute(stmt).scalars().all())

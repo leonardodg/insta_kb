@@ -8,6 +8,7 @@ universal `dict[str, Any]` (F4a) e formaliza os callables já injetados
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any, Literal, NotRequired, Protocol, Required, TypedDict
 
 # ── (a) TypedDicts para os retornos mais indexados por string ──────────────
@@ -147,6 +148,21 @@ class DocumentDraft(TypedDict):
     ig_pk: NotRequired[str | None]
 
 
+class IngestMeta(TypedDict, total=False):
+    """Metadados opcionais de `ingest_text`/`Ingester` — mesmo padrão de
+    `DocumentDraft` (F4c): agrupa os campos de um documento num TypedDict
+    em vez de kwargs soltos, derrubando `PLR0913` sem suprimir o aviso."""
+
+    source_url: str | None
+    title: str | None
+    platform: str
+    doc_type: str
+    language: str
+    ig_pk: str | None
+    extra_tags: list[str] | None
+    raw_file_path: str | None
+
+
 # ── (b) Protocol nos callables já injetados (F4b) ──────────────────────────
 
 
@@ -173,20 +189,41 @@ class ScreenReader(Protocol):
 
 
 class Ingester(Protocol):
-    """Espelho das keywords que `process_message` passa adiante."""
+    """Espelho da assinatura de `ingest_text`: `meta` agrupa os campos
+    opcionais do documento (ver `IngestMeta`, mesmo padrão de
+    `DocumentDraft`)."""
 
-    def __call__(  # noqa: PLR0913 -- espelho da API kwargs de ingest_text
-        self,
-        text: str,
-        /,
-        *,
-        source_url: str | None = None,
-        title: str | None = None,
-        platform: str = "manual",
-        doc_type: str = "text",
-        language: str = "pt",
-        ig_pk: str | None = None,
-        extra_tags: list[str] | None = None,
-        categories: list[str] | None = None,
-        raw_file_path: str | None = None,
+    def __call__(
+        self, text: str, /, *, meta: IngestMeta | None = None
     ) -> dict[str, Any]: ...
+
+
+@dataclass(frozen=True)
+class ProcessDeps:
+    """As 5 dependências de IO injetadas em `process_message` -- um
+    `dataclass` em vez de 5 kwargs soltos (mesma motivação de
+    `IngestMeta`/`DocumentDraft`: derrubar `PLR0913` sem suprimir).
+    `TypedDict` não serve aqui -- os campos são *callables* tipados por
+    `Protocol`, não dados serializáveis; um dataclass mantém cada um
+    checado por tipo no ponto de uso (`deps.download`, não
+    `deps["download"]`)."""
+
+    download: Downloader
+    ingest: Ingester
+    transcribe: Transcriber | None = None
+    describe: Describer | None = None
+    read_screen: ScreenReader | None = None
+
+
+@dataclass(frozen=True)
+class CatalogFilters:
+    """Filtros do catálogo, compartilhados por `list_documents`/
+    `count_documents`/`_apply_catalog_filters` (`infra.db.repository`) --
+    um objeto em vez de 3 kwargs repetidos em cada um dos três, e os
+    chamadores (`api/main.py`, `core/knowledge/export.py`,
+    `mcp_server/server.py`) constroem UM só e passam pros dois, em vez de
+    arriscar os valores divergirem entre a contagem e a página."""
+
+    platform: str | None = None
+    doc_type: str | None = None
+    tag: str | None = None

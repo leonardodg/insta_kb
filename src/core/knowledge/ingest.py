@@ -20,7 +20,7 @@ from typing import Any, cast
 
 import yaml
 
-from core.contracts import DocumentDraft
+from core.contracts import DocumentDraft, IngestMeta
 from core.settings.config import settings
 from infra import db, vault
 from infra.llm import client as llm
@@ -36,6 +36,32 @@ VAULT_PATH = settings.VAULT_PATH or None
 # rápido comparando modelos; em produção, nimble:9b tem 8194 de contexto
 # (medido via `ollama ps`), sobra espaço de verdade.
 ESTADO_MAX_CHARS = 3000
+
+# Vocabulário fixo de categoria. NÃO é a lista dinâmica das coleções do
+# Instagram do usuário (`ig_sync.list_categories`) -- essa lista existia
+# antes e não vira mais `criteria` do systemone: gera duplicata/sinônimo
+# sem controle (a mesma mistura "Receitas"/"receitas"/"colecao:Receitas"
+# que motivou toda essa entrega) e nem todo documento tem uma (vídeo nunca
+# teve). O padrão é NOSSO -- minerado do histórico real + revisado
+# (docs/VOCABULARIO_CANDIDATO_2026-10-07.md) -- e vale pra todo documento,
+# sempre, igual tipo/tags. Deixar o usuário escolher um SUBCONJUNTO deste
+# padrão é possível no futuro; a lista em si (o que existe pra escolher)
+# continua sendo decisão nossa, não as pastas livres do Instagram.
+CATEGORIA_CANDIDATAS = [
+    "receitas",
+    "tecnologia",
+    "idiomas",
+    "saude",
+    "filmes",
+    "carreira",
+    "viagem",
+    "seguranca",
+    "politica",
+    "casa",
+    "financas",
+    "ciencias",
+    "outros",
+]
 
 # Vocabulário fixo de tipo, igual ao que já estava hardcoded no prompt de
 # visão antes desta migração (client.py:build_vision_prompt, removido de
@@ -75,14 +101,15 @@ TAGS_CANDIDATAS = [
 ]
 
 
-def _classificar(texto: str, *, categorias: list[str] | None) -> dict[str, Any]:
+def _classificar(texto: str) -> dict[str, Any]:
     """Decide categoria/tipo/tags via systemone (modelo de decisão dedicado,
     não o `lfm2:24b` generativo) -- uma única chamada `/v1/systemone`.
 
-    `categorias` é o vocabulário dinâmico do chamador (as coleções do
-    Instagram do próprio usuário, por exemplo); `None` pula só a pergunta
-    de categoria, tipo e tags sempre rodam (são vocabulário fixo, não
-    dependem do chamador ter uma lista).
+    As três perguntas sempre rodam, contra vocabulário FIXO nosso
+    (`CATEGORIA_CANDIDATAS`/`TIPO_CANDIDATAS`/`TAGS_CANDIDATAS`) -- nenhuma
+    depende de o chamador ter uma lista, diferente da versão anterior que
+    só classificava categoria quando alguém passava as coleções do
+    Instagram (e por isso vídeo nunca tinha categoria).
 
     Nunca levanta: falha do systemone (incluindo timeout do `gpu_lock`) vira
     {"categoria": None, "tipo": None, "tags": []} -- documentar sem
@@ -98,10 +125,9 @@ def _classificar(texto: str, *, categorias: list[str] | None) -> dict[str, Any]:
     from infra.gpu_lock import GpuLockTimeout, held  # noqa: PLC0415
 
     perguntas: dict[str, systemone.SystemOneQuestion] = {
+        "categoria": systemone.build_categoria_question(CATEGORIA_CANDIDATAS),
         "tipo": systemone.build_tipo_question(TIPO_CANDIDATAS),
     }
-    if categorias:
-        perguntas["categoria"] = systemone.build_categoria_question(categorias)
     perguntas_tags, chave_para_tag = systemone.build_tags_questions(TAGS_CANDIDATAS)
     perguntas.update(perguntas_tags)
 
@@ -119,11 +145,9 @@ def _classificar(texto: str, *, categorias: list[str] | None) -> dict[str, Any]:
         return {"categoria": None, "tipo": None, "tags": []}
 
     respostas = resultado["answers"]
-    categoria = None
-    if categorias:
-        categoria = llm.coerce_categoria(
-            systemone.parse_choice(respostas, "categoria"), categorias
-        )
+    categoria = llm.coerce_categoria(
+        systemone.parse_choice(respostas, "categoria"), CATEGORIA_CANDIDATAS
+    )
     tipo = llm.coerce_categoria(
         systemone.parse_choice(respostas, "tipo"), TIPO_CANDIDATAS
     )
@@ -175,25 +199,17 @@ def _extract_section(body: str, heading: str = "Summary") -> str | None:
     return text or None
 
 
-def ingest_text(  # noqa: PLR0913 -- API publica kwargs do pipeline de ingestao
-    text: str,
-    *,
-    source_url: str | None = None,
-    title: str | None = None,
-    platform: str = "manual",
-    doc_type: str = "text",
-    language: str = "pt",
-    ig_pk: str | None = None,
-    extra_tags: list[str] | None = None,
-    categories: list[str] | None = None,
-    raw_file_path: str | None = None,
-) -> dict[str, Any]:
+def ingest_text(text: str, *, meta: IngestMeta | None = None) -> dict[str, Any]:
     """Summarize+document `text` via the LLM and store it in the knowledge base.
 
-    `categories` é o vocabulário de categoria (ex.: as coleções do
-    Instagram do usuário) -- usado para classificar via `systemone`
-    (`_classificar`), não pelo modelo generativo. `None` pula só a
-    categoria; tipo e tags sempre rodam (vocabulário fixo).
+    `meta` agrupa os campos opcionais do documento (`source_url`, `title`,
+    `platform`, `doc_type`, `language`, `ig_pk`, `extra_tags`,
+    `raw_file_path`) -- mesmo padrão de `DocumentDraft` (F4c), pra não
+    acumular kwargs soltos.
+
+    Categoria/tipo/tags vêm de `_classificar` (via `systemone`), contra
+    vocabulário fixo nosso -- sempre, pra todo documento (texto, vídeo,
+    imagem), não um vocabulário por chamador.
 
     `raw_file_path` é o arquivo de onde este texto saiu, quando ele foi
     preservado. Quem guarda a mídia precisa dela para achar o que
@@ -202,11 +218,21 @@ def ingest_text(  # noqa: PLR0913 -- API publica kwargs do pipeline de ingestao
     if not text or not text.strip():
         return {"ok": False, "error": "empty text"}
 
+    meta = meta or {}
+    source_url = meta.get("source_url")
+    title = meta.get("title")
+    platform = meta.get("platform", "manual")
+    doc_type = meta.get("doc_type", "text")
+    language = meta.get("language", "pt")
+    ig_pk = meta.get("ig_pk")
+    extra_tags = meta.get("extra_tags")
+    raw_file_path = meta.get("raw_file_path")
+
     gen = llm.generate_structured(text, is_image=(doc_type == "image"))
     if not gen.get("ok"):
         return {"ok": False, "stage": "llm", "error": gen.get("error")}
 
-    classificacao = _classificar(text, categorias=categories)
+    classificacao = _classificar(text)
     generated_tags = list(classificacao["tags"])
     categoria = (classificacao["categoria"] or "").strip()
     if categoria and categoria.lower() != "outros":
@@ -306,11 +332,13 @@ def ingest_video(
 
     result = ingest_text(
         tr["text"],
-        source_url=dl.get("webpage_url", url),
-        title=dl.get("title"),
-        platform=platform,
-        doc_type="video",
-        language=tr.get("language", "pt"),
+        meta={
+            "source_url": dl.get("webpage_url", url),
+            "title": dl.get("title"),
+            "platform": platform,
+            "doc_type": "video",
+            "language": tr.get("language", "pt"),
+        },
     )
     if result.get("ok"):
         result["downloaded_file"] = dl["filepath"]
@@ -353,24 +381,24 @@ def ingest_audio(
 
     result = ingest_text(
         tr["text"],
-        source_url=source_url,
-        title=title,
-        platform="podcast",
-        doc_type="audio",
-        language=tr.get("language", "pt"),
+        meta={
+            "source_url": source_url,
+            "title": title,
+            "platform": "podcast",
+            "doc_type": "audio",
+            "language": tr.get("language", "pt"),
+        },
     )
     if result.get("ok"):
         result["source_file"] = filepath
     return result
 
 
-def ingest_markdown(  # noqa: PLR0913 -- mesma familia kwargs de ingest_text
+def ingest_markdown(
     path: str | Path,
     *,
     recursive: bool = False,
-    doc_type: str = "document",
-    platform: str = "obsidian",
-    language: str = "pt",
+    meta: IngestMeta | None = None,
     reindex_if_exists: bool = False,
 ) -> dict[str, Any]:
     """Import one or more markdown files (e.g. Obsidian tutorials) into the KB.
@@ -380,7 +408,15 @@ def ingest_markdown(  # noqa: PLR0913 -- mesma familia kwargs de ingest_text
     present, otherwise the LLM generates summary+tutorial+objectives+tags.
     Skips `.trash`, `.obsidian` and other dot-directories. Returns per-file
     results.
+
+    `meta` usa só `doc_type`/`platform`/`language` (mesmo `IngestMeta` de
+    `ingest_text` -- default "document"/"obsidian"/"pt").
     """
+    meta = meta or {}
+    doc_type = meta.get("doc_type", "document")
+    platform = meta.get("platform", "obsidian")
+    language = meta.get("language", "pt")
+
     p = Path(path).expanduser()
     if p.is_file():
         files = [p]
@@ -457,21 +493,22 @@ def _ingest_markdown_file(
 
     summary = _extract_section(body, "Summary")
     if summary:
-        return _save_document_with(
-            f,
-            doc_type=doc_type,
-            platform=platform,
-            language=language,
-            title=title,
-            source_url=source_url,
-            text=body,
-            summary=summary,
-            tutorial=None,
-            objectives=None,
-            tags=fm_tags,
-            llm_provider="frontmatter",
-            llm_model="none",
-        )
+        draft: DocumentDraft = {
+            "type": doc_type,
+            "platform": platform,
+            "language": language,
+            "title": title,
+            "source_url": source_url,
+            "transcription_text": body,
+            "summary": summary,
+            "tutorial": None,
+            "objectives": None,
+            "tags": fm_tags,
+            "raw_file_path": str(f),
+            "llm_provider": "frontmatter",
+            "llm_model": "none",
+        }
+        return _save_document_with(draft)
 
     # O `generate_structured` mede o orçamento, corta só o que não cabe e
     # REGISTRA quanto perdeu -- um corte fixo aqui só jogaria fora nota boa.
@@ -480,56 +517,30 @@ def _ingest_markdown_file(
         return {"ok": False, "stage": "llm", "error": gen.get("error")}
 
     tags = list(dict.fromkeys([t for t in (fm_tags + (gen.get("tags") or [])) if t]))
-    return _save_document_with(
-        f,
-        doc_type=doc_type,
-        platform=platform,
-        language=language,
-        title=title,
-        source_url=source_url,
-        text=body,
-        summary=gen.get("resumo"),
-        tutorial=gen.get("tutorial"),
-        objectives="\n".join(gen.get("objetivos") or []),
-        tags=tags,
-        llm_provider=gen.get("provider"),
-        llm_model=gen.get("model"),
-    )
+    draft = {
+        "type": doc_type,
+        "platform": platform,
+        "language": language,
+        "title": title,
+        "source_url": source_url,
+        "transcription_text": body,
+        "summary": gen.get("resumo"),
+        "tutorial": gen.get("tutorial"),
+        "objectives": "\n".join(gen.get("objetivos") or []),
+        "tags": tags,
+        "raw_file_path": str(f),
+        "llm_provider": gen.get("provider"),
+        "llm_model": gen.get("model"),
+    }
+    return _save_document_with(draft)
 
 
-def _save_document_with(  # noqa: PLR0913 -- API interna kwargs do pipeline markdown
-    f: Path,
-    *,
-    doc_type: str,
-    platform: str,
-    language: str,
-    title: str,
-    source_url: str | None,
-    text: str,
-    summary: str | None,
-    tutorial: str | None,
-    objectives: str | None,
-    tags: list[str],
-    llm_provider: str | None,
-    llm_model: str | None,
-) -> dict[str, Any]:
+def _save_document_with(draft: DocumentDraft) -> dict[str, Any]:
+    """Salva um `DocumentDraft` já montado -- o chamador (`_ingest_markdown_
+    file`) monta o draft, esta função só grava e devolve o resumo de
+    sempre. Substitui os 13 kwargs que só reconstruíam este mesmo dict."""
     session = db.get_session()
     try:
-        draft: DocumentDraft = {
-            "type": doc_type,
-            "source_url": source_url,
-            "platform": platform,
-            "title": title,
-            "language": language,
-            "transcription_text": text,
-            "summary": summary,
-            "tutorial": tutorial,
-            "objectives": objectives,
-            "tags": tags,
-            "raw_file_path": str(f),
-            "llm_provider": llm_provider,
-            "llm_model": llm_model,
-        }
         doc = db.save_document(
             session,
             draft,

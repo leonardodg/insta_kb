@@ -162,19 +162,32 @@ aceito dado que a GPU compartilhada (regra 7) já é gerenciada pelo
 
 ### Tasks 6-7 (integração + gpu_lock), 2026-10-08
 
-**Achado que mudou o desenho da integração**: `categories` em produção
-NUNCA foi o meu vocabulário de 13 buckets minerado na task 4 -- é a lista
-DINÂMICA das coleções do Instagram do próprio usuário
-(`ig_sync.list_categories`, lida da API uma vez por processo). O
-vocabulário de 13 buckets serviu só pra comparar os modelos (precisa de
-vocabulário fixo pra medir acurácia); produção continua classificando
-contra as coleções reais do usuário.
+**Primeira versão desta seção estava ERRADA** -- eu tinha escrito que
+`categories` em produção continuava sendo a lista dinâmica das coleções
+do Instagram do usuário (`ig_sync.list_categories`). O usuário corrigiu:
+isso nunca foi a intenção certa. Existem vídeos sem nenhuma coleção
+associada (categoria ficaria vazia pra eles de novo), e usar nomes de
+pasta livres do Instagram como vocabulário reintroduz exatamente o
+problema que motivou toda esta entrega -- duplicata/sinônimo sem
+controle (a mistura "Receitas"/"receitas"/"colecao:Receitas" já vista na
+task 4). **A decisão final do vocabulário é nossa**: existe um padrão
+fixo (`CATEGORIA_CANDIDATAS`, os mesmos 13 buckets da comparação, minerado
+do histórico + revisado), que vale pra TODO documento sempre -- não um
+vocabulário por chamador. Deixar o usuário escolher um subconjunto deste
+padrão é possível como feature futura; a lista do que existe pra escolher
+continua sendo nossa, não pastas livres do Instagram. Corrigido:
+`_category_vocabulary()`/`_categories_cache` removidos de `ig_worker.py`,
+`categories` saiu da assinatura de `ingest_text`/`process_message`/
+`Ingester` -- `_classificar` não recebe mais parâmetro de vocabulário
+nenhum, usa `CATEGORIA_CANDIDATAS` direto (`ig_sync.list_categories`
+continua existindo, só não alimenta mais a classificação).
 
 **categoria passa a ser decidida UMA VEZ, sobre o texto final** (não mais
 por imagem, antes da emenda) -- corrige de quebra um bug: vídeo nunca
 recebia categoria (`_build_video_document` sempre devolvia
-`"categoria": None`), só imagem passava pela visão. Agora os dois passam
-por `core.knowledge.ingest._classificar`.
+`"categoria": None`), só imagem passava pela visão, e só quando tinha
+coleção. Agora TODO documento passa por
+`core.knowledge.ingest._classificar`, sempre, vocabulário fixo.
 
 Mudanças:
 - `infra/llm/client.py`: `generate_structured`/`build_summary_prompt` não
@@ -183,18 +196,19 @@ Mudanças:
   `parse_vision_reply` simplificados pra só `conteudo_principal` -- visão
   descreve, não classifica mais. `coerce_categoria` continua existindo
   (genérico, reusado agora por `_classificar`).
-- `core/knowledge/ingest.py`: `_classificar()` nova -- UMA chamada
-  `systemone_decide` com `tipo` + até 15 perguntas `noul` de tags +
-  `categoria` (se `categorias` foi passado), model=`settings.
-  SYSTEMONE_MODEL` (nimble:9b). `tipo` vira tag `tipo:<valor>` (mesmo
-  padrão de `categoria:<valor>`), escapando "outros" igual já fazia.
-- `core/contracts.py`: `DocBuilt` perdeu o campo `categoria` (não existe
-  mais nos builders de vídeo/imagem).
+- `core/knowledge/ingest.py`: `_classificar(texto)` nova -- UMA chamada
+  `systemone_decide` com `categoria` + `tipo` + até 15 perguntas `noul` de
+  tags, SEMPRE as três, contra `CATEGORIA_CANDIDATAS`/`TIPO_CANDIDATAS`/
+  `TAGS_CANDIDATAS` (vocabulário fixo nosso, não um parâmetro do
+  chamador), model=`settings.SYSTEMONE_MODEL` (nimble:9b). `tipo` vira tag
+  `tipo:<valor>` (mesmo padrão de `categoria:<valor>`), escapando "outros"
+  igual já fazia.
+- `core/contracts.py`: `DocBuilt` perdeu o campo `categoria`; `Ingester`
+  perdeu o parâmetro `categories`.
 - `workers/ig_worker.py`: `_build_video_document`/`_build_image_document`/
-  `_describe_one_image` não rastreiam mais categoria; `process_message`
-  sempre passa `categories=categories` pra `ingest` (a lógica antiga de
-  "já classificado pela visão, pula" foi removida -- não existe mais
-  classificação na visão).
+  `_describe_one_image` não rastreiam mais categoria;
+  `_category_vocabulary()`/`_categories_cache` removidos (dead code depois
+  da correção); `process_message` não recebe mais `categories`.
 - **`gpu_lock`**: `_classificar` entra no lock compartilhado (`held(...,
   timeout=1800)`), mesmo padrão do Whisper em `_default_transcribe` --
   nimble:9b usa ~10GB de VRAM na mesma GPU de 12GB do render. Testado:

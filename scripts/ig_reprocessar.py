@@ -243,14 +243,16 @@ for did in IDS:
         col = colecao_de(d["tags"])
         novo = knowledge.ingest_text(
             conteudo,
-            source_url=ig_sync.post_url(pk),
-            title=titulo_novo,
-            platform="instagram",
-            doc_type=doc_type,
-            language=lang,
-            ig_pk=pk,
-            extra_tags=[f"colecao:{col}"] if col else None,
-            raw_file_path=video or (fotos[0] if fotos else None),
+            meta={
+                "source_url": ig_sync.post_url(pk),
+                "title": titulo_novo,
+                "platform": "instagram",
+                "doc_type": doc_type,
+                "language": lang,
+                "ig_pk": pk,
+                "extra_tags": [f"colecao:{col}"] if col else None,
+                "raw_file_path": video or (fotos[0] if fotos else None),
+            },
         )
         if novo.get("ok"):
             print(f"  APLICADO -> novo document_id={novo['document_id']}")

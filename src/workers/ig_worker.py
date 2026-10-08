@@ -48,8 +48,7 @@ from core.contracts import (
     Describer,
     DocBuilt,
     DocBuiltErr,
-    Downloader,
-    Ingester,
+    ProcessDeps,
     ProcessResult,
     ScreenReader,
     Transcriber,
@@ -320,28 +319,21 @@ def _build_image_document(
     }
 
 
-def process_message(  # noqa: PLR0913 -- 5 callables de IO ja sao Protocol (F4b)
-    message: dict[str, Any],
-    *,
-    download: Downloader,
-    transcribe: Transcriber | None,
-    describe: Describer | None,
-    read_screen: ScreenReader | None = None,
-    ingest: Ingester,
-    categories: list[str] | None = None,
-) -> ProcessResult:
-    """Download -> transcribe/describe -> ingest. Pure; all IO injected.
+def process_message(message: dict[str, Any], *, deps: ProcessDeps) -> ProcessResult:
+    """Download -> transcribe/describe -> ingest. Pure; all IO injected via
+    `deps` (ver `ProcessDeps`).
 
     Videos transcribe the first downloaded file. Images/carousels describe
     cada arquivo de IMAGEM e juntam os `conteudo_principal` num texto só.
-    Categoria/tipo/tags são decididos por `ingest` (via systemone), sobre o
-    texto já montado -- não mais pela visão por imagem, o que também
-    corrige vídeo nunca ter recebido categoria antes.
+    Categoria/tipo/tags são decididos por `deps.ingest` (via systemone,
+    vocabulário fixo nosso) sobre o texto já montado -- não mais pela visão
+    por imagem nem pelas coleções do Instagram, o que também corrige vídeo
+    nunca ter recebido categoria antes.
     """
     if not message:
         return {"status": "error", "error": "empty message"}
 
-    dl = download(message)
+    dl = deps.download(message)
     if not dl.get("ok"):
         return {"status": "error", "error": dl.get("error", "download failed")}
     filepaths = [f for f in (dl.get("filepaths") or [dl.get("filepath")]) if f]
@@ -351,11 +343,15 @@ def process_message(  # noqa: PLR0913 -- 5 callables de IO ja sao Protocol (F4b)
     kind = classify_file(filepaths[0])
     if kind == "video":
         built = _build_video_document(
-            message, dl, filepaths, transcribe=transcribe, read_screen=read_screen
+            message,
+            dl,
+            filepaths,
+            transcribe=deps.transcribe,
+            read_screen=deps.read_screen,
         )
     else:
         built = _build_image_document(
-            message, dl, filepaths, describe=describe, read_screen=read_screen
+            message, dl, filepaths, describe=deps.describe, read_screen=deps.read_screen
         )
     if built["ok"] is False:
         # Comprehension filtra `ok` dinamicamente; pyright nao fecha o
@@ -374,19 +370,20 @@ def process_message(  # noqa: PLR0913 -- 5 callables de IO ja sao Protocol (F4b)
     )
     text = strip_cta(text)
     title = clean_title(message.get("title"))
-    ing = ingest(
+    ing = deps.ingest(
         text,
-        source_url=ig_sync.post_url(message.get("ig_pk"))
-        if message.get("ig_pk")
-        else message.get("url"),
-        title=title,
-        platform="instagram",
-        doc_type=doc_type,
-        language=lang,
-        ig_pk=message.get("ig_pk"),
-        extra_tags=extra_tags,
-        raw_file_path=filepaths[0],
-        categories=categories,
+        meta={
+            "source_url": ig_sync.post_url(message.get("ig_pk"))
+            if message.get("ig_pk")
+            else message.get("url"),
+            "title": title,
+            "platform": "instagram",
+            "doc_type": doc_type,
+            "language": lang,
+            "ig_pk": message.get("ig_pk"),
+            "extra_tags": extra_tags,
+            "raw_file_path": filepaths[0],
+        },
     )
     if not ing.get("ok"):
         return {
@@ -404,9 +401,6 @@ def process_message(  # noqa: PLR0913 -- 5 callables de IO ja sao Protocol (F4b)
     }
 
 
-_categories_cache: list[str] | None = None
-
-
 def _discard_media(res: Mapping[str, Any]) -> None:
     """Apaga a mídia baixada, tenha a ingestão dado certo ou não.
 
@@ -421,22 +415,6 @@ def _discard_media(res: Mapping[str, Any]) -> None:
             Path(fp).unlink(missing_ok=True)
         except OSError as exc:
             logger.warning("could not delete %s: %s", fp, exc)
-
-
-def _category_vocabulary() -> list[str]:
-    """The user's collection names, fetched once per process."""
-    # `global` (PLW0603) is deliberate: the whole point is a process-wide
-    # memoization cache (one Instagram API round-trip per run, not one per
-    # message), not per-call state. A class singleton would hide the same
-    # module-level mutable behind an extra layer for no real gain here.
-    global _categories_cache  # noqa: PLW0603
-    if _categories_cache is None:
-        try:
-            _categories_cache = ig_sync.list_categories(ig_sync.make_client())
-        except Exception as exc:
-            logger.warning("could not read collections, using defaults: %s", exc)
-            _categories_cache = ig_sync.list_categories(None)
-    return _categories_cache
 
 
 def _default_describe(filepath: str) -> dict[str, Any]:
@@ -503,12 +481,13 @@ def _on_work(ch: Any, method: Any, properties: Any, body: bytes) -> None:
 
     res = process_message(
         message,
-        download=_default_download,
-        transcribe=_default_transcribe,
-        describe=_default_describe,
-        read_screen=_default_read_screen,
-        ingest=knowledge.ingest_text,
-        categories=_category_vocabulary(),
+        deps=ProcessDeps(
+            download=_default_download,
+            transcribe=_default_transcribe,
+            describe=_default_describe,
+            read_screen=_default_read_screen,
+            ingest=knowledge.ingest_text,
+        ),
     )
     _discard_media(res)
 

@@ -171,7 +171,8 @@ def knowledge_ingest_text(
     """Gera resumo+tutorial via LLM local e salva um texto/transcrição já pronto
     na base de conhecimento."""
     return knowledge.ingest_text(
-        text, source_url=source_url, title=title, platform=platform
+        text,
+        meta={"source_url": source_url, "title": title, "platform": platform},
     )
 
 
@@ -191,7 +192,9 @@ def knowledge_ingest_markdown(
     """Importa um ou mais arquivos markdown (ex.: tutoriais do Obsidian) para a
     base de conhecimento. Aproveita YAML frontmatter (title/tags/url) e reutiliza
     `## Summary` se houver; senão gera via LLM."""
-    return knowledge.ingest_markdown(path, recursive=recursive, doc_type=doc_type)
+    return knowledge.ingest_markdown(
+        path, recursive=recursive, meta={"doc_type": doc_type}
+    )
 
 
 @mcp.tool()

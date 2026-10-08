@@ -117,20 +117,16 @@ def test_apply_command_stop_cancels_consumer():
 def test_process_message_empty():
     assert mod.process_message(
         {},
-        download=lambda m: {},
-        transcribe=None,
-        describe=None,
-        ingest=_ingest_unused,
+        deps=mod.ProcessDeps(download=lambda m: {}, ingest=_ingest_unused),
     ) == {"status": "error", "error": "empty message"}
 
 
 def test_process_message_download_failure():
     result = mod.process_message(
         {"ig_pk": "1"},
-        download=lambda m: {"ok": False, "error": "404"},
-        transcribe=None,
-        describe=None,
-        ingest=_ingest_unused,
+        deps=mod.ProcessDeps(
+            download=lambda m: {"ok": False, "error": "404"}, ingest=_ingest_unused
+        ),
     )
     assert result == {"status": "error", "error": "404"}
 
@@ -148,43 +144,51 @@ def test_process_message_video_happy_path(monkeypatch: pytest.MonkeyPatch):
 
     result = mod.process_message(
         message,
-        download=lambda m: {
-            "ok": True,
-            "filepaths": ["/tmp/x.mp4"],
-            "caption": "legenda aqui",
-        },
-        transcribe=lambda fp: {"ok": True, "text": "fala transcrita", "language": "pt"},
-        describe=None,
-        read_screen=lambda fp: {"ok": True, "text": "", "descricao": ""},
-        ingest=fake_ingest,
-        categories=["Receitas"],
+        deps=mod.ProcessDeps(
+            download=lambda m: {
+                "ok": True,
+                "filepaths": ["/tmp/x.mp4"],
+                "caption": "legenda aqui",
+            },
+            transcribe=lambda fp: {
+                "ok": True,
+                "text": "fala transcrita",
+                "language": "pt",
+            },
+            describe=None,
+            read_screen=lambda fp: {"ok": True, "text": "", "descricao": ""},
+            ingest=fake_ingest,
+        ),
     )
     assert result["status"] == "done"
     assert result.get("document_id") == expected_document_id
     assert "fala transcrita" in ingest_calls["text"]
-    assert ingest_calls["kwargs"]["extra_tags"] == ["colecao:Receitas"]
-    assert ingest_calls["kwargs"]["title"] == "Receita boa"
+    assert ingest_calls["kwargs"]["meta"]["extra_tags"] == ["colecao:Receitas"]
+    assert ingest_calls["kwargs"]["meta"]["title"] == "Receita boa"
 
 
 def test_process_message_video_no_content_is_permanent_failure():
     message = {"ig_pk": "1", "title": None}
     result = mod.process_message(
         message,
-        download=lambda m: {"ok": True, "filepaths": ["/tmp/x.mp4"]},
-        transcribe=lambda fp: {"ok": True, "text": "", "language": "pt"},
-        describe=None,
-        read_screen=lambda fp: {"ok": True, "text": "", "descricao": ""},
-        ingest=_ingest_returning({"ok": True, "document_id": 1}),
+        deps=mod.ProcessDeps(
+            download=lambda m: {"ok": True, "filepaths": ["/tmp/x.mp4"]},
+            transcribe=lambda fp: {"ok": True, "text": "", "language": "pt"},
+            describe=None,
+            read_screen=lambda fp: {"ok": True, "text": "", "descricao": ""},
+            ingest=_ingest_returning({"ok": True, "document_id": 1}),
+        ),
     )
     assert result["status"] == "error"
     assert result.get("permanent") is True
 
 
-def test_process_message_image_passes_categories_through_for_ingest_to_classify():
+def test_process_message_image_ignores_leftover_categoria_from_describe():
     # Vision não decide mais categoria (nem imagem nem vídeo) -- quem
-    # classifica é `ingest` via systemone, sobre o texto já montado. Um
-    # `describe()` antigo que ainda devolvesse "categoria" (cache/versão
-    # anterior) deve ser ignorado, não quebrar nada.
+    # classifica é `ingest` via systemone, sobre o texto já montado, contra
+    # vocabulário fixo nosso. Um `describe()` antigo que ainda devolvesse
+    # "categoria" (cache/versão anterior) deve ser ignorado, não quebrar
+    # nada nem vazar pro `ingest`.
     message = {"ig_pk": "2", "title": "Dica boa"}
 
     ingest_calls = {}
@@ -195,28 +199,30 @@ def test_process_message_image_passes_categories_through_for_ingest_to_classify(
 
     result = mod.process_message(
         message,
-        download=lambda m: {"ok": True, "filepaths": ["/tmp/x.jpg"]},
-        transcribe=None,
-        describe=lambda fp: {
-            "ok": True,
-            "conteudo_principal": "conteúdo da imagem",
-            "categoria": "Receita",  # ignorado de propósito, ver acima
-        },
-        ingest=fake_ingest,
-        categories=["Receitas", "Tech"],
+        deps=mod.ProcessDeps(
+            download=lambda m: {"ok": True, "filepaths": ["/tmp/x.jpg"]},
+            transcribe=None,
+            describe=lambda fp: {
+                "ok": True,
+                "conteudo_principal": "conteúdo da imagem",
+                "categoria": "Receita",  # ignorado de propósito, ver acima
+            },
+            ingest=fake_ingest,
+        ),
     )
     assert result["status"] == "done"
-    assert ingest_calls["kwargs"]["categories"] == ["Receitas", "Tech"]
-    assert ingest_calls["kwargs"]["extra_tags"] is None
+    assert ingest_calls["kwargs"]["meta"]["extra_tags"] is None
 
 
 def test_process_message_image_all_describe_fail():
     result = mod.process_message(
         {"ig_pk": "3"},
-        download=lambda m: {"ok": True, "filepaths": ["/tmp/x.jpg"]},
-        transcribe=None,
-        describe=lambda fp: {"ok": False, "error": "vision down"},
-        ingest=_ingest_returning({"ok": True}),
+        deps=mod.ProcessDeps(
+            download=lambda m: {"ok": True, "filepaths": ["/tmp/x.jpg"]},
+            transcribe=None,
+            describe=lambda fp: {"ok": False, "error": "vision down"},
+            ingest=_ingest_returning({"ok": True}),
+        ),
     )
     assert result["status"] == "error"
     assert "vision down" in (result.get("error") or "")
@@ -241,11 +247,16 @@ def test_process_message_video_caption_fallback_chain_with_screen_text():
 
     result = mod.process_message(
         message,
-        download=lambda m: {"ok": True, "filepaths": ["/tmp/x.mp4"]},  # no caption
-        transcribe=lambda fp: {"ok": True, "text": "", "language": "pt"},
-        describe=None,
-        read_screen=lambda fp: {"ok": True, "text": "TEXTO NA TELA"},
-        ingest=fake_ingest,
+        deps=mod.ProcessDeps(
+            download=lambda m: {
+                "ok": True,
+                "filepaths": ["/tmp/x.mp4"],
+            },  # no caption
+            transcribe=lambda fp: {"ok": True, "text": "", "language": "pt"},
+            describe=None,
+            read_screen=lambda fp: {"ok": True, "text": "TEXTO NA TELA"},
+            ingest=fake_ingest,
+        ),
     )
     assert result["status"] == "done"
     assert "LEGENDA COMPLETA" in captured["text"]
@@ -265,11 +276,13 @@ def test_process_message_video_caption_fallback_chain_without_screen_text():
 
     result = mod.process_message(
         message,
-        download=lambda m: {"ok": True, "filepaths": ["/tmp/x.mp4"]},
-        transcribe=lambda fp: {"ok": True, "text": "", "language": "pt"},
-        describe=None,
-        read_screen=None,
-        ingest=fake_ingest,
+        deps=mod.ProcessDeps(
+            download=lambda m: {"ok": True, "filepaths": ["/tmp/x.mp4"]},
+            transcribe=lambda fp: {"ok": True, "text": "", "language": "pt"},
+            describe=None,
+            read_screen=None,
+            ingest=fake_ingest,
+        ),
     )
     assert result["status"] == "done"
     assert "LEGENDA COMPLETA" in captured["text"]
@@ -287,11 +300,13 @@ def test_process_message_old_message_without_caption_falls_back_to_title():
 
     result = mod.process_message(
         message,
-        download=lambda m: {"ok": True, "filepaths": ["/tmp/x.mp4"]},
-        transcribe=lambda fp: {"ok": True, "text": "", "language": "pt"},
-        describe=None,
-        read_screen=lambda fp: {"ok": True, "text": "TEXTO NA TELA"},
-        ingest=fake_ingest,
+        deps=mod.ProcessDeps(
+            download=lambda m: {"ok": True, "filepaths": ["/tmp/x.mp4"]},
+            transcribe=lambda fp: {"ok": True, "text": "", "language": "pt"},
+            describe=None,
+            read_screen=lambda fp: {"ok": True, "text": "TEXTO NA TELA"},
+            ingest=fake_ingest,
+        ),
     )
     assert result["status"] == "done"
     assert "titulo curto" in captured["text"]
@@ -312,10 +327,12 @@ def test_process_message_mixed_carousel_only_images_reach_vision_model():
 
     result = mod.process_message(
         message,
-        download=lambda m: {"ok": True, "filepaths": list(mixed)},
-        transcribe=None,
-        describe=describe_images_only,
-        ingest=_ingest_returning({"ok": True, "document_id": 99}),
+        deps=mod.ProcessDeps(
+            download=lambda m: {"ok": True, "filepaths": list(mixed)},
+            transcribe=None,
+            describe=describe_images_only,
+            ingest=_ingest_returning({"ok": True, "document_id": 99}),
+        ),
     )
     assert result["status"] == "done"
     assert seen == ["/tmp/a.jpg", "/tmp/c.jpg"]  # the .mp4s were never tried
@@ -335,10 +352,12 @@ def test_process_message_mixed_carousel_one_bad_photo_does_not_abort_others():
 
     result = mod.process_message(
         message,
-        download=lambda m: {"ok": True, "filepaths": list(mixed)},
-        transcribe=None,
-        describe=describe_one_bad,
-        ingest=_ingest_returning({"ok": True, "document_id": 1}),
+        deps=mod.ProcessDeps(
+            download=lambda m: {"ok": True, "filepaths": list(mixed)},
+            transcribe=None,
+            describe=describe_one_bad,
+            ingest=_ingest_returning({"ok": True, "document_id": 1}),
+        ),
     )
     assert result["status"] == "done"
 
@@ -349,10 +368,12 @@ def test_process_message_carousel_all_images_fail_names_the_count():
 
     result = mod.process_message(
         message,
-        download=lambda m: {"ok": True, "filepaths": list(mixed)},
-        transcribe=None,
-        describe=lambda fp: {"ok": False, "error": "vision failed: 400"},
-        ingest=_ingest_returning({"ok": True}),
+        deps=mod.ProcessDeps(
+            download=lambda m: {"ok": True, "filepaths": list(mixed)},
+            transcribe=None,
+            describe=lambda fp: {"ok": False, "error": "vision failed: 400"},
+            ingest=_ingest_returning({"ok": True}),
+        ),
     )
     assert result["status"] == "error"
     assert "3" in (result.get("error") or "")

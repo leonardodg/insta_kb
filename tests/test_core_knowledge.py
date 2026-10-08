@@ -119,7 +119,9 @@ def test_ingest_text_happy_path(monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(knowledge.vault, "write_markdown_copy", _write_markdown_copy)
 
-    result = knowledge.ingest_text("conteúdo de teste", extra_tags=["colecao:Dev"])
+    result = knowledge.ingest_text(
+        "conteúdo de teste", meta={"extra_tags": ["colecao:Dev"]}
+    )
     assert result["ok"] is True
     assert result["document_id"] == 1
     assert "colecao:Dev" in result["tags"]
@@ -143,7 +145,7 @@ def test_ingest_text_classifies_categoria_and_tipo_via_systemone(
             if key == "categoria":
                 answers[key] = {
                     "type": "choice",
-                    "choice": "Receitas",
+                    "choice": "receitas",
                     "probabilities": {},
                 }
             elif pergunta["type"] == "choice":
@@ -180,9 +182,9 @@ def test_ingest_text_classifies_categoria_and_tipo_via_systemone(
     monkeypatch.setattr(knowledge.db, "save_document", fake_save_document)
     monkeypatch.setattr(knowledge.vault, "write_markdown_copy", _write_markdown_copy)
 
-    result = knowledge.ingest_text("receita de bolo", categories=["Receitas", "Tech"])
+    result = knowledge.ingest_text("receita de bolo")
     assert result["ok"] is True
-    assert "categoria:Receitas" in result["tags"]
+    assert "categoria:receitas" in result["tags"]
     assert "tipo:tutorial" in result["tags"]
 
 

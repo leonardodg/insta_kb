@@ -16,6 +16,7 @@ from typing import Any
 from sqlalchemy import select
 
 from core.contracts import (
+    CatalogFilters,
     ErrResult,
     ExportDocumentsOk,
     ExportSearchOk,
@@ -116,17 +117,9 @@ def list_documents(
     """
     session = db.get_session()
     try:
-        total = db.count_documents(
-            session, platform=platform, doc_type=doc_type, tag=tag
-        )
-        docs = db.list_documents(
-            session,
-            limit=limit,
-            offset=offset,
-            platform=platform,
-            doc_type=doc_type,
-            tag=tag,
-        )
+        filters = CatalogFilters(platform=platform, doc_type=doc_type, tag=tag)
+        total = db.count_documents(session, filters)
+        docs = db.list_documents(session, limit=limit, offset=offset, filters=filters)
         documents = [
             {
                 "id": d.id,

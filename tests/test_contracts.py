@@ -11,7 +11,7 @@ Três frentes do backlog #5, aqui como contrato:
 from __future__ import annotations
 
 import inspect
-from typing import get_args, get_origin, get_type_hints
+from typing import get_args, get_type_hints
 
 
 def test_contracts_module_exists():
@@ -35,17 +35,23 @@ def test_save_document_takes_a_draft_instead_of_16_column_params():
 
 
 def test_injected_callables_are_protocol_typed():
-    from core.contracts import Downloader, Ingester, Transcriber  # noqa: PLC0415
+    # process_message recebe um ProcessDeps só (não 5 kwargs soltos) -- os
+    # Protocols continuam checados, só que nos campos do dataclass.
+    from core.contracts import (  # noqa: PLC0415
+        Downloader,
+        Ingester,
+        ProcessDeps,
+        Transcriber,
+    )
     from workers import ig_worker  # noqa: PLC0415
 
     hints = get_type_hints(ig_worker.process_message)
-    assert (
-        get_origin(hints["download"]) is Downloader or hints["download"] is Downloader
-    )
-    assert hints["transcribe"] is not None
-    # Optional[Transcriber] -> Transcriber sob args
-    assert Transcriber in get_args(hints["transcribe"])
-    assert hints["ingest"] is Ingester
+    assert hints["deps"] is ProcessDeps
+
+    deps_hints = get_type_hints(ProcessDeps)
+    assert deps_hints["download"] is Downloader
+    assert Transcriber in get_args(deps_hints["transcribe"])
+    assert deps_hints["ingest"] is Ingester
 
 
 def test_document_builders_declare_the_docbuilt_shape():

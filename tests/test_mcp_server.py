@@ -262,12 +262,8 @@ def test_ig_get_progress_missing_state_file_returns_empty(
 def test_knowledge_ingest_text_delegates(monkeypatch: pytest.MonkeyPatch):
     captured: dict[str, Any] = {}
 
-    def fake_ingest_text(
-        text: str, *, source_url: str | None, title: str | None, platform: str
-    ) -> dict[str, Any]:
-        captured.update(
-            text=text, source_url=source_url, title=title, platform=platform
-        )
+    def fake_ingest_text(text: str, *, meta: dict[str, Any] | None) -> dict[str, Any]:
+        captured.update(text=text, meta=meta)
         return {"ok": True, "document_id": 42}
 
     monkeypatch.setattr(server.knowledge, "ingest_text", fake_ingest_text)
@@ -278,21 +274,19 @@ def test_knowledge_ingest_text_delegates(monkeypatch: pytest.MonkeyPatch):
     assert result == {"ok": True, "document_id": 42}
     assert captured == {
         "text": "olá mundo",
-        "source_url": "https://x",
-        "title": "t",
-        "platform": "manual",
+        "meta": {"source_url": "https://x", "title": "t", "platform": "manual"},
     }
 
 
 def test_knowledge_ingest_markdown_delegates(monkeypatch: pytest.MonkeyPatch):
     def _ingest_markdown(
-        path: str, *, recursive: bool, doc_type: str
+        path: str, *, recursive: bool, meta: dict[str, Any] | None
     ) -> dict[str, Any]:
         return {
             "ok": True,
             "path": path,
             "recursive": recursive,
-            "doc_type": doc_type,
+            "meta": meta,
         }
 
     monkeypatch.setattr(server.knowledge, "ingest_markdown", _ingest_markdown)
@@ -303,7 +297,7 @@ def test_knowledge_ingest_markdown_delegates(monkeypatch: pytest.MonkeyPatch):
         "ok": True,
         "path": "/tmp/notes",
         "recursive": True,
-        "doc_type": "document",
+        "meta": {"doc_type": "document"},
     }
 
 
