@@ -379,17 +379,31 @@ def process_message(message: dict[str, Any], *, deps: ProcessDeps) -> ProcessRes
         else None
     )
     text = strip_cta(text)
-    title = clean_title(message.get("title"))
-    published_at_raw = message.get("published_at")
+    # Mensagem fina (ig_import_post, sem autenticar) chega com title=None --
+    # a legenda real só existe depois do download (`dl["caption"]`). Backfill
+    # só quando a mensagem não trouxe nada; posts de ig_sync_saved já têm
+    # `message["title"]` (primeira linha da legenda) e não são afetados.
+    title_raw = message.get("title")
+    if not title_raw and dl.get("caption"):
+        title_raw = dl["caption"].splitlines()[0][:80]
+    title = clean_title(title_raw)
+
+    # `published_at` pode vir de dois lugares com tipos diferentes: `dl`
+    # (mesmo processo, `Media.taken_at` já é `datetime`) ou `message` (passou
+    # por JSON na fila, é string ISO) -- `isinstance` decide sem reparsear o
+    # que já é datetime.
+    published_at_val = dl.get("published_at_raw") or message.get("published_at")
     published_at: datetime | None = None
-    if published_at_raw:
+    if isinstance(published_at_val, datetime):
+        published_at = published_at_val
+    elif published_at_val:
         try:
-            published_at = datetime.fromisoformat(published_at_raw)
+            published_at = datetime.fromisoformat(published_at_val)
         except ValueError:
             logger.warning(
                 "ig_pk=%s: published_at inválido, ignorando: %r",
                 message.get("ig_pk"),
-                published_at_raw,
+                published_at_val,
             )
     ing = deps.ingest(
         text,
@@ -408,15 +422,17 @@ def process_message(message: dict[str, Any], *, deps: ProcessDeps) -> ProcessRes
             # mensagem que não especificar isso (as de ig_sync_saved) --
             # só ig_import_post manda este campo explicitamente.
             "write_vault": message.get("write_vault", True),
-            # Metadados de engajamento -- já vêm na mensagem (ig_sync.
-            # to_messages), nenhuma chamada nova. `published_at` chega como
-            # string ISO (mensagem passa por JSON na fila); parseado aqui,
-            # não antes, porque só este ponto sabe que vai virar datetime.
-            "creator": message.get("owner_username"),
-            "views": message.get("views"),
-            "likes": message.get("likes"),
-            "comment_count": message.get("comment_count"),
-            "duration_seconds": message.get("duration_seconds"),
+            # Metadados de engajamento: mensagem de lote (ig_sync_saved) já
+            # os resolveu na listagem; mensagem fina (ig_import_post) chega
+            # vazia e `dl` (acabou de vir do download autenticado) preenche --
+            # `dl` tem prioridade porque é sempre mais recente/completo
+            # quando presente.
+            "creator": dl.get("owner_username") or message.get("owner_username"),
+            "views": dl.get("views") or message.get("views"),
+            "likes": dl.get("likes") or message.get("likes"),
+            "comment_count": dl.get("comment_count") or message.get("comment_count"),
+            "duration_seconds": dl.get("duration_seconds")
+            or message.get("duration_seconds"),
             "published_at": published_at,
         },
     )

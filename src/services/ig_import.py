@@ -1,11 +1,20 @@
 """Import de um post do Instagram a partir de um link -- assíncrono, via a
 mesma fila `ig.saved` que `ig_sync_saved` já usa, com prioridade alta.
 
-Não processa nada aqui: resolve o `ig_pk` + metadados via instagrapi, checa
-idempotência (devolve o documento já existente sem publicar nada), e publica
-na fila com `priority=ig_queue.IMPORT_PRIORITY` -- o `ig-worker` já existente
-é quem baixa/transcreve/classifica/grava, do mesmo jeito que já faz pra
-`ig_sync_saved`, sem disputar GPU com uma chamada síncrona.
+**Nunca fala com o Instagram, autenticado ou não.** Resolve o `ig_pk`
+localmente (decodificação pura do shortcode, zero rede), checa idempotência
+(só consulta o Postgres) e publica uma mensagem "fina" na fila com
+`priority=ig_queue.IMPORT_PRIORITY` -- o `ig-worker` já existente é quem
+autentica (uma sessão, com `IG_WORKER_MIN_INTERVAL` entre posts) e
+baixa/transcreve/classifica/grava, do mesmo jeito que já faz pra
+`ig_sync_saved`.
+
+Antes desta versão, `import_post` chamava `ig_sync.make_client()` +
+`media_info` ANTES de publicar -- cada chamada autenticava uma sessão nova
+no Instagram, sem nenhum pacing entre chamadas sucessivas (ao contrário do
+worker, que autentica uma vez só). Chamar esta tool várias vezes em sequência
+furava a disciplina de rate-limit que o worker respeita. Ver
+`docs/superpowers/specs/2026-10-08-ig-import-sem-auth-design.md`.
 
 `status()` existe porque o processamento roda fora do processo que chamou
 `import_post` -- sem ela não haveria como saber se/quando terminou.
@@ -17,30 +26,47 @@ from typing import Any, cast
 
 from core.contracts import ErrResult, ImportPostOk, ImportStatusOk
 from infra import db
-from infra.instagram import ig_sync
 from infra.queue import queue as ig_queue
+
+# Placeholder de `media_type` -- nunca lido em lugar algum do pipeline
+# (`classify_file()` decide pela extensão do arquivo baixado, não por este
+# campo). Existe só pra passar a validação de schema (REQUIRED_KEYS).
+_MEDIA_TYPE_PLACEHOLDER = "unknown"
 
 
 def _resolve_message(url: str) -> dict[str, Any]:
-    """`client.media_pk_from_url` + `client.media_info` -- uma chamada
-    autenticada pra ter media_type/caption/owner reais, reaproveitando
-    `ig_sync.to_messages` (mesmo mapeamento usado pela varredura em lote).
+    """Resolve o `ig_pk` do link SEM autenticar: `Client().media_pk_from_url`
+    do instagrapi é puro e local pra links normais (`/p/...`, `/reels/...`)
+    -- decodifica o shortcode via `InstagramIdCodec.decode`, sem chamada de
+    rede. Só pra links `/share/p/...` ele faz uma requisição, mas usa
+    `self.public` (sessão HTTP pública do instagrapi, sem login).
 
-    Devolve o dict de mensagem (chaves `ig_pk`/`media_type`/`url`/.../
-    `status`) em caso de sucesso, ou `{"error": ...}` em caso de falha --
-    sem `"ok"`, porque o mapeamento de `to_messages` nunca produz essa
-    chave, então checar `"error" in resultado` basta para distinguir.
+    Devolve o dict de mensagem "fina" (`ig_pk`/`media_type`/`url`/.../
+    `status`, metadados reais como `None`) em caso de sucesso, ou
+    `{"error": ...}` em caso de falha -- sem `"ok"`, mesmo contrato de
+    antes: checar `"error" in resultado` basta para distinguir.
     """
+    # Lazy on purpose (PLC0415): instagrapi só é importado quando esta
+    # função é chamada de verdade -- mantém os testes puros livres dele.
+    from instagrapi import Client  # noqa: PLC0415
+
     try:
-        client = ig_sync.make_client()
+        client: Any = Client()
         pk = str(client.media_pk_from_url(url))
-        info = client.media_info(pk)
     except Exception as exc:
         return {"error": f"não foi possível resolver o link: {exc}"}
-    msgs = ig_sync.to_messages([{"media": info, "collection_name": None}])
-    if not msgs:
+    if not pk:
         return {"error": "post sem os campos mínimos (pk/media_type)"}
-    return msgs[0]
+    return {
+        "ig_pk": pk,
+        "media_type": _MEDIA_TYPE_PLACEHOLDER,
+        "url": url,
+        "title": None,
+        "caption": None,
+        "owner_username": None,
+        "collection_name": None,
+        "status": "queued",
+    }
 
 
 def import_post(

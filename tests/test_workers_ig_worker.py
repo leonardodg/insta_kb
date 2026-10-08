@@ -261,6 +261,153 @@ def test_process_message_malformed_published_at_does_not_crash():
     assert ingest_calls["meta"]["published_at"] is None
 
 
+def test_process_message_engagement_from_dl_when_message_is_thin():
+    """Mensagem fina (ig_import_post, sem autenticar): `message` não tem
+    nenhum metadado de engajamento, mas `dl` (acabou de vir do download
+    autenticado) tem -- `dl` alimenta o `meta` do ingest."""
+    message = {"ig_pk": "1"}
+    ingest_calls: dict[str, Any] = {}
+
+    def fake_ingest(text: str, **kwargs: Any) -> dict[str, Any]:
+        ingest_calls["meta"] = kwargs["meta"]
+        return {"ok": True, "document_id": 1}
+
+    mod.process_message(
+        message,
+        deps=mod.ProcessDeps(
+            download=lambda m: {
+                "ok": True,
+                "filepaths": ["/tmp/x.mp4"],
+                "owner_username": "alguem",
+                "views": VIEWS_COUNT,
+                "likes": LIKES_COUNT,
+                "comment_count": COMMENTS_COUNT,
+                "duration_seconds": DURATION_SECONDS,
+            },
+            transcribe=lambda fp: {"ok": True, "text": "fala", "language": "pt"},
+            describe=None,
+            read_screen=lambda fp: {"ok": True, "text": "", "descricao": ""},
+            ingest=fake_ingest,
+        ),
+    )
+    meta = ingest_calls["meta"]
+    assert meta["creator"] == "alguem"
+    assert meta["views"] == VIEWS_COUNT
+    assert meta["likes"] == LIKES_COUNT
+    assert meta["comment_count"] == COMMENTS_COUNT
+    assert meta["duration_seconds"] == DURATION_SECONDS
+
+
+def test_process_message_dl_engagement_takes_precedence_over_message():
+    """Quando os dois trazem o campo, `dl` (acabou de ser buscado) vence --
+    é o mais recente/completo."""
+    message = {"ig_pk": "1", "likes": LIKES_COUNT}
+    ingest_calls: dict[str, Any] = {}
+
+    def fake_ingest(text: str, **kwargs: Any) -> dict[str, Any]:
+        ingest_calls["meta"] = kwargs["meta"]
+        return {"ok": True, "document_id": 1}
+
+    mod.process_message(
+        message,
+        deps=mod.ProcessDeps(
+            download=lambda m: {
+                "ok": True,
+                "filepaths": ["/tmp/x.mp4"],
+                "likes": LIKES_COUNT * 2,
+            },
+            transcribe=lambda fp: {"ok": True, "text": "fala", "language": "pt"},
+            describe=None,
+            read_screen=lambda fp: {"ok": True, "text": "", "descricao": ""},
+            ingest=fake_ingest,
+        ),
+    )
+    assert ingest_calls["meta"]["likes"] == LIKES_COUNT * 2
+
+
+def test_process_message_published_at_raw_datetime_from_dl_is_used_directly():
+    """`dl["published_at_raw"]` já é `datetime` (mesmo processo) -- não deve
+    ser reparseado, e tem prioridade sobre a string ISO de `message`."""
+    taken_at = datetime(2026, 2, 3, 4, 5, 6)
+    message = {"ig_pk": "1", "published_at": "2020-01-01T00:00:00"}
+    ingest_calls: dict[str, Any] = {}
+
+    def fake_ingest(text: str, **kwargs: Any) -> dict[str, Any]:
+        ingest_calls["meta"] = kwargs["meta"]
+        return {"ok": True, "document_id": 1}
+
+    mod.process_message(
+        message,
+        deps=mod.ProcessDeps(
+            download=lambda m: {
+                "ok": True,
+                "filepaths": ["/tmp/x.mp4"],
+                "published_at_raw": taken_at,
+            },
+            transcribe=lambda fp: {"ok": True, "text": "fala", "language": "pt"},
+            describe=None,
+            read_screen=lambda fp: {"ok": True, "text": "", "descricao": ""},
+            ingest=fake_ingest,
+        ),
+    )
+    assert ingest_calls["meta"]["published_at"] == taken_at
+
+
+def test_process_message_title_backfilled_from_dl_caption_when_message_has_none():
+    """Mensagem fina (sem título): a legenda real só existe depois do
+    download (`dl["caption"]`) -- backfill pra primeira linha, até 80
+    caracteres (mesmo corte de `ig_sync.to_messages`)."""
+    message = {"ig_pk": "1", "title": None}
+    ingest_calls: dict[str, Any] = {}
+
+    def fake_ingest(text: str, **kwargs: Any) -> dict[str, Any]:
+        ingest_calls["meta"] = kwargs["meta"]
+        return {"ok": True, "document_id": 1}
+
+    mod.process_message(
+        message,
+        deps=mod.ProcessDeps(
+            download=lambda m: {
+                "ok": True,
+                "filepaths": ["/tmp/x.mp4"],
+                "caption": "Receita boa\nresto da legenda",
+            },
+            transcribe=lambda fp: {"ok": True, "text": "fala", "language": "pt"},
+            describe=None,
+            read_screen=lambda fp: {"ok": True, "text": "", "descricao": ""},
+            ingest=fake_ingest,
+        ),
+    )
+    assert ingest_calls["meta"]["title"] == "Receita boa"
+
+
+def test_process_message_title_from_message_is_not_overridden_by_dl_caption():
+    """Mensagem de lote (ig_sync_saved) já tem título -- `dl["caption"]`
+    nunca sobrescreve."""
+    message = {"ig_pk": "1", "title": "Título original"}
+    ingest_calls: dict[str, Any] = {}
+
+    def fake_ingest(text: str, **kwargs: Any) -> dict[str, Any]:
+        ingest_calls["meta"] = kwargs["meta"]
+        return {"ok": True, "document_id": 1}
+
+    mod.process_message(
+        message,
+        deps=mod.ProcessDeps(
+            download=lambda m: {
+                "ok": True,
+                "filepaths": ["/tmp/x.mp4"],
+                "caption": "Outra legenda completamente diferente",
+            },
+            transcribe=lambda fp: {"ok": True, "text": "fala", "language": "pt"},
+            describe=None,
+            read_screen=lambda fp: {"ok": True, "text": "", "descricao": ""},
+            ingest=fake_ingest,
+        ),
+    )
+    assert ingest_calls["meta"]["title"] == "Título original"
+
+
 def test_process_message_video_result_includes_capa_for_discard(
     monkeypatch: pytest.MonkeyPatch,
 ):
