@@ -21,7 +21,10 @@ from core.settings.config import settings
 
 logger = logging.getLogger(__name__)
 
-SYSTEMONE_URL = settings.SYSTEMONE_URL
+# Mesmo servidor de infra.llm.client (OLLAMA_URL) -- /v1/systemone é só
+# outro endpoint do mesmo Ollama, não um serviço à parte. Ver nota em
+# core/settings/config.py sobre por que isto não é uma setting própria.
+SYSTEMONE_URL = settings.OLLAMA_URL
 SYSTEMONE_TIMEOUT = settings.SYSTEMONE_TIMEOUT
 
 # Teto do endpoint: até 64 perguntas por chamada. Quem tiver mais candidatas

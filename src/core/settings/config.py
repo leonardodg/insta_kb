@@ -79,7 +79,13 @@ class Settings(BaseSettings):
     OLLAMA_VISION_MODEL: str = "qwen2.5vl:7b"
 
     # -- Ollama systemone / decision models (infra/llm/systemone) --
-    SYSTEMONE_URL: str = "http://localhost:11434"
+    # Sem URL própria: é o MESMO servidor Ollama de OLLAMA_URL (endpoint
+    # diferente, /v1/systemone em vez de /api/generate) -- uma settings
+    # separada aqui já causou um "Connection refused" em produção
+    # (2026-10-08): o compose sobrescreve OLLAMA_URL pra
+    # http://ollama:11434 dentro do container, mas não existia o
+    # equivalente pra SYSTEMONE_URL, que ficava no default
+    # localhost:11434 (nada escutando ali de dentro do container).
     SYSTEMONE_TIMEOUT: float = 60.0
     # nimble:9b venceu tev1:4b na comparação de 2026-10-08 (70% acurácia de
     # categoria vs 63%, latência comparável depois da limpeza de vocabulário
