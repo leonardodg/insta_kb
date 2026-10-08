@@ -935,3 +935,37 @@ pra registrar como débito, não construir agora: um gerador tipo
 
 Tabela de endpoints REST do README também estava desatualizada (10 de 13
 listados, faltavam os 3 de `/gpu/*`) -- corrigida.
+
+### Fechamento: checklist completo pedido pelo usuário (mesma sessão)
+
+- **6 documentos reclassificados**: `3901`-`3906` foram ingeridos NA
+  JANELA dos três bugs (antes do fix de `keep_alive`/URL/versão do
+  Ollama) e ficaram sem `categoria`/`tipo`/tags do systemone. Corrigido
+  com `scripts/reclassificar_janela_bug.py` (reusa `_classificar` de
+  produção) -- confirmado no banco, todos com `categoria:`/`tipo:` agora.
+- **`sys.path.insert` morto em 9 scripts**: usuário achou mais um
+  `noqa` (E402/PLC2701) num script novo e pediu pra auditar o resto.
+  `uv run python <script>.py` já tem `src/` no path sem nenhum hack —
+  testado vazio. Removido dos 9 scripts que tinham; 3 deles
+  (`ig_catchall_check.py`/`ig_sync_bg.py`/`ig_replay_dlq.py`) também
+  tinham `logging.basicConfig()` antes dos imports, motivo real e
+  independente de E402 — reordenado.
+- **Diagrama de arquitetura corrigido**: faltava o módulo `systemone.py`
+  inteiro, contagem de endpoints desatualizada (10→13), edges de
+  `gpu_lock` nunca desenhadas (nem a do Whisper, que já existia antes
+  desta entrega).
+- **`docs/data-model/README.md` criado** (não existia neste projeto):
+  schema real de `documents`/`chunks`/`embeddings` + as 3 convenções de
+  prefixo de tag (`categoria:`/`tipo:`/`colecao:`) que vivem todas na
+  mesma coluna JSON sem schema próprio — achado ao documentar, registrado
+  como gap conhecido (sem coluna pra saber qual modelo decidiu
+  categoria/tipo/tags, só o generativo tem `llm_provider`/`llm_model`).
+- **Achado, não corrigido (pré-existente, não desta entrega)**:
+  `core/knowledge/ingest.py:_ingest_markdown_file` parseia `aliases` do
+  frontmatter YAML e nunca usa a variável — dead code de antes desta
+  sessão, fora do escopo do que foi tocado aqui, registrado pra quem for
+  mexer em import de markdown depois.
+
+Gates finais: `ruff`/`ruff format --check`/`pyright` limpos, `pytest -q`
+222 passed, `mkdocs build --strict` sem erro (só avisos de doc solta,
+pré-existentes). Git limpo, nada pendente de commit.
