@@ -82,9 +82,13 @@ services:
   # not solved by this container, a separate concern from the networking
   # fix here.
   ollama:
-    # Pinado na versão do host (0.32.9): o latest (0.40+) migra o store
-    # pra manifests-v2 e FALHA com o mount :ro abaixo (mkdir read-only).
-    image: ollama/ollama:0.32.9
+    # 0.40.0: igual ao `ollama serve` do host, que usa O MESMO diretório
+    # (/home/ollama_models/.ollama, via OLLAMA_MODELS no systemd) -- a
+    # migração de store que o 0.32.9 antigo evitava já aconteceu pelo
+    # host, então o container só lê um store já migrado, não migra nada
+    # sozinho. Subido em 2026-10-08 porque /v1/systemone (systemone.py,
+    # nimble:9b) só existe a partir do 0.35.0 -- o 0.32.9 dava 404.
+    image: ollama/ollama:0.40.0
     restart: unless-stopped
     networks: [insta-kb-net]
     environment:
