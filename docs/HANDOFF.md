@@ -11,6 +11,39 @@ Ver também `/home/leodg/tools-local/minimax-video-factory/docs/HANDOFF.md`,
 seção "EM ANDAMENTO 2026-10-06", para o lado que ainda falta limpar no
 projeto de origem.
 
+## ⚠️ 2026-10-08: auditoria minimax→insta_kb -- 2 regressões de config achadas
+
+Comparando `.env`/`.env.example` reais dos dois projetos (pedido do
+usuário, depois de já termos achado o Alembic nunca inicializado):
+**`IG_DELETE_AFTER_INGEST`** era `false` no minimax original (decisão
+documentada lá: "mídia preservada... `existing_media()` responde 'já está
+no disco?' antes de qualquer requisição") mas a extração pro insta_kb
+semeou o `.env`/`.env-example` a partir do `.env.example` do minimax (que
+tinha `=true` desatualizado), não do `.env` real — revertendo a decisão
+silenciosamente. **Corrigido só no `.env` real (não versionado) de
+`/home/leodg/localhost/insta_kb` e do worktree da feature** — `false`
+agora. `.env-example` (template, versionado) deixado como estava a pedido
+do usuário.
+
+**`IG_WORKER_MIN_INTERVAL`** estava `0` aqui vs. `90` no minimax original
+-- o próprio comentário no `.env` (preservado da migração) recomenda `90`
+("duas varreduras completas numa hora já geraram 429"). Corrigido pra
+`90`, mesmo padrão (só `.env` real, não commitado).
+
+**Achado lateral durante a investigação**: a DLQ (`ig.saved.dead`) tinha 18
+mensagens (`attempts: 3` cada) -- causa raiz real, confirmada no traceback
+do worker: `instagrapi.exceptions.LoginRequired` — **`IG_SESSIONID` está
+expirado**, não rate-limit. Afeta também `ig_import_post` (mesmo client
+autenticado). Dump das 18 mensagens (sem removê-las da fila, só
+`basic_get`+`nack requeue=True`) em
+`output/dlq-investigacao-2026-10-08/dlq_dump.json`. Usuário decidiu seguir
+sem renovar a sessão por agora; renovação (pegar `sessionid` novo do
+navegador logado) fica pendente.
+
+**Mudanças de `.env` só têm efeito depois de reiniciar o worker** —
+não reiniciado ainda (container + processo no host rodando com o `.env`
+antigo em memória).
+
 ## ✅ 2026-10-08: metadados de engajamento do post (views/likes/comments/
 ## duration/creator/data de publicação)
 
