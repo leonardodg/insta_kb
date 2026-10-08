@@ -56,7 +56,7 @@ def test_ingest_text_llm_failure_propagates(monkeypatch: pytest.MonkeyPatch):
 
 
 def _fake_systemone_decide(
-    state: Any, questions: dict[str, Any], model: str
+    state: Any, questions: dict[str, Any], model: str, **_kwargs: Any
 ) -> dict[str, Any]:
     """Responde qualquer pergunta `choice`/`noul` de forma determinística:
     `choice` escolhe "outros" se existir na lista, senão a primeira
@@ -138,7 +138,7 @@ def test_ingest_text_classifies_categoria_and_tipo_via_systemone(
         return {"ok": True, "resumo": "r", "tutorial": "", "objetivos": []}
 
     def _fake_decide(
-        state: Any, questions: dict[str, Any], model: str
+        state: Any, questions: dict[str, Any], model: str, **_kwargs: Any
     ) -> dict[str, Any]:
         answers: dict[str, Any] = {}
         for key, pergunta in questions.items():

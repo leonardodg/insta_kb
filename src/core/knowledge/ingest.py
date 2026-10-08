@@ -134,8 +134,14 @@ def _classificar(texto: str) -> dict[str, Any]:
     estado = {"conteudo": texto[:ESTADO_MAX_CHARS]}
     try:
         with held("ingest classify (systemone)", timeout=1800):
+            # keep_alive=0: nimble:9b (~10GB) resistente na VRAM OOM'ou o
+            # Whisper do PRÓXIMO documento em produção (2026-10-08), sem
+            # nenhum render ativo -- mesmo motivo de client.read_screen.
             resultado = systemone.systemone_decide(
-                estado, perguntas, settings.SYSTEMONE_MODEL
+                estado,
+                perguntas,
+                settings.SYSTEMONE_MODEL,
+                options=systemone.SystemOneCallOptions(keep_alive=0),
             )
     except GpuLockTimeout as exc:
         logger.warning("classificação via systemone: gpu_lock timeout: %s", exc)

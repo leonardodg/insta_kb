@@ -91,8 +91,12 @@ exclude = [
 [tool.ruff.lint]
 # Melhores práticas: Ativa regras padrões, Flake8, Isort (organização de imports) e Pylint
 select = ["E", "F", "I", "W", "PL"]
-# PLR0913 (max 5 args) REABILITADO apos o audit F4c: so as APIs
-# kwargs-heavy escapa, cada uma com `# noqa: PLR0913` documentado.
+# PLR0913 (max 5 args) REABILITADO apos o audit F4c. 2026-10-08: as APIs
+# kwargs-heavy que antes escapavam via `# noqa: PLR0913` foram corrigidas
+# de verdade (TypedDict/dataclass agrupando os campos -- IngestMeta,
+# ProcessDeps, CatalogFilters, SystemOneCallOptions, mesmo padrao de
+# DocumentDraft) em vez de suprimidas. Zero `noqa: PLR0913` no projeto
+# agora -- se reaparecer um, e para resolver do mesmo jeito, nao suprimir.
 
 [tool.ruff.lint.isort]
 # Garante que os imports do seu app fiquem separados de bibliotecas externas

@@ -51,6 +51,40 @@ def test_systemone_decide_happy_path(monkeypatch: pytest.MonkeyPatch):
     assert captured["json"]["state"] == {"body": "bolo de cenoura"}
 
 
+def test_systemone_decide_sends_keep_alive_when_set(monkeypatch: pytest.MonkeyPatch):
+    # keep_alive=0 é o que evita o modelo (~10GB) sobreviver na VRAM entre
+    # chamadas e derrubar o próximo Whisper por OOM (incidente real,
+    # 2026-10-08) -- confere que ele chega mesmo no payload HTTP.
+    captured: dict[str, Any] = {}
+
+    def fake_post(url: str, json: dict[str, Any], timeout: float) -> SimpleNamespace:
+        captured["json"] = json
+        return _fake_response({"answers": {}})
+
+    monkeypatch.setattr(systemone.httpx, "post", fake_post)
+    systemone.systemone_decide(
+        state={},
+        questions={},
+        model="nimble:9b",
+        options=systemone.SystemOneCallOptions(keep_alive=0),
+    )
+    assert captured["json"]["keep_alive"] == 0
+
+
+def test_systemone_decide_omits_keep_alive_when_not_set(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    captured: dict[str, Any] = {}
+
+    def fake_post(url: str, json: dict[str, Any], timeout: float) -> SimpleNamespace:
+        captured["json"] = json
+        return _fake_response({"answers": {}})
+
+    monkeypatch.setattr(systemone.httpx, "post", fake_post)
+    systemone.systemone_decide(state={}, questions={}, model="nimble:9b")
+    assert "keep_alive" not in captured["json"]
+
+
 def test_systemone_decide_network_error_becomes_ok_false(
     monkeypatch: pytest.MonkeyPatch,
 ):

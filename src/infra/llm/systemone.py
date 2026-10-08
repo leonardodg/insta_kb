@@ -12,6 +12,7 @@ systemone.md (seção Decisões) no projeto que motivou este módulo.
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from typing import Any, Literal, NotRequired, TypedDict, cast
 
 import httpx
@@ -71,24 +72,47 @@ class SystemOneScoreAnswer(TypedDict):
     confidence: float
 
 
+@dataclass(frozen=True)
+class SystemOneCallOptions:
+    """As 3 opções de transporte de `systemone_decide`, raramente
+    sobrescritas (nenhum chamador real usa `url`/`timeout` hoje) --
+    agrupadas em vez de 3 kwargs soltos (mesmo padrão de `IngestMeta`/
+    `ProcessDeps`/`CatalogFilters` em `core.contracts`).
+
+    `keep_alive`: mesmo campo do resto da API do Ollama -- quanto tempo o
+    modelo fica residente depois da chamada. Sem isso, um modelo de ~10GB
+    (nimble:9b) sobrevive na VRAM entre chamadas e derruba o próximo
+    `transcriber.AudioTranscriber`/Whisper por OOM, mesmo sem nenhum render
+    do ComfyUI ativo -- incidente real medido em produção em 2026-10-08
+    (ver docs/HANDOFF.md). `None` deixa o default do servidor valer.
+    """
+
+    url: str | None = None
+    timeout: float | None = None
+    keep_alive: str | int | None = None
+
+
 def systemone_decide(
     state: dict[str, Any],
     questions: dict[str, SystemOneQuestion],
     model: str,
     *,
-    url: str | None = None,
-    timeout: float | None = None,
+    options: SystemOneCallOptions | None = None,
 ) -> dict[str, Any]:
     """Chama `/v1/systemone`. Nunca levanta: erro de rede ou resposta fora
     do esquema vira `{"ok": False, "error": ...}`, igual ao resto de
     `infra/llm/client.py`.
     """
+    options = options or SystemOneCallOptions()
     payload: dict[str, Any] = {"model": model, "state": state, "questions": questions}
+    if options.keep_alive is not None:
+        payload["keep_alive"] = options.keep_alive
+    timeout = options.timeout if options.timeout is not None else SYSTEMONE_TIMEOUT
     try:
         resp = httpx.post(
-            f"{(url or SYSTEMONE_URL)}/v1/systemone",
+            f"{(options.url or SYSTEMONE_URL)}/v1/systemone",
             json=payload,
-            timeout=timeout if timeout is not None else SYSTEMONE_TIMEOUT,
+            timeout=timeout,
         )
         resp.raise_for_status()
         body = resp.json()
