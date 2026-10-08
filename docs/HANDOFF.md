@@ -877,3 +877,61 @@ classificação funcionando fim a fim contra o Ollama local.
 **Pendência**: nada bloqueante. Em aberto de verdade: o pedido do usuário
 de atualizar a skill `python-quality-standards` (`~/.agents/skills/`)
 segue sem conteúdo definido.
+
+---
+
+## 2026-10-08 (continuação) — correções apontadas pelo usuário + stack real validado
+
+Três correções de fundo nesta continuação, todas a partir de feedback
+direto do usuário ou de rodar o stack real (não só os scripts de
+comparação):
+
+1. **Vocabulário de categoria estava errado**: eu tinha deixado
+   `categories` apontando pras coleções dinâmicas do Instagram do
+   usuário (`ig_sync.list_categories`). Usuário corrigiu: vídeo nunca tem
+   coleção, e nome de pasta livre reintroduz a mesma bagunça de
+   sinônimo/duplicata que motivou a entrega inteira. Categoria agora é
+   vocabulário FIXO nosso (`CATEGORIA_CANDIDATAS`), roda sempre, pra todo
+   documento. `_category_vocabulary()`/`_categories_cache` removidos de
+   `ig_worker.py`.
+2. **PLR0913 suprimido com `noqa` em vez de corrigido** (3 funções, achado
+   pelo usuário): `ingest_text`/`Ingester`/`ingest_markdown` (→
+   `IngestMeta`), `process_message` (→ `ProcessDeps`),
+   `list_documents`/`count_documents` (→ `CatalogFilters`),
+   `systemone_decide` (→ `SystemOneCallOptions`) -- todos agrupados em
+   `TypedDict`/`dataclass`, mesmo padrão de `DocumentDraft` (F4c) que já
+   era a convenção da casa. Zero `noqa: PLR0913` no projeto agora;
+   comentário do `pyproject.toml` corrigido pra não prometer isso mais.
+3. **Subi o stack completo de verdade** (`docker compose up api worker
+   mcp`) e o worker, processando a fila real, achou DOIS bugs que nenhum
+   teste unitário pegaria:
+   - `nimble:9b` (~10GB) ficava residente na VRAM entre chamadas e
+     derrubava o Whisper do PRÓXIMO documento por OOM, sem nenhum render
+     ativo. Faltava `keep_alive=0` no `systemone_decide` (mesmo motivo já
+     resolvido pra visão em `client.read_screen`).
+   - `SYSTEMONE_URL` tinha setting própria, default `localhost:11434` --
+     dentro do container isso não existe (só `OLLAMA_URL`, sobrescrita
+     pra `http://ollama:11434`, tinha o override certo). Eliminada a
+     settings duplicada; `systemone.py` reusa `OLLAMA_URL` direto.
+   - **Terceiro achado, mais sério**: o container `ollama` estava preso em
+     `0.32.9` (antes do `/v1/systemone` existir) -- TODO teste anterior
+     desta entrega rodou contra o Ollama do HOST (0.40.0), não o do
+     container. Subido pra 0.40.0 (de-risked: mesmo diretório de modelos
+     que o host já usa e já migrou).
+
+Confirmado funcionando fim a fim depois das três correções:
+`document_id=3907` saiu com `categoria:tecnologia`, `tipo:tutorial` e
+tags via `nimble:9b`, processando a fila real (134 mensagens na fila no
+momento do teste).
+
+**Achado à parte, registrado como pendência**: REST tem doc completa
+auto-gerada (`/docs`, `/redoc` -- Swagger/ReDoc, sempre em dia). MCP não
+tem equivalente estático pra desenvolvedor humano (só o manifesto vivo,
+que serve um agente/cliente MCP, não alguém lendo o repo). Usuário pediu
+pra registrar como débito, não construir agora: um gerador tipo
+`scripts/generate_commands.py` do minimax-video-factory, lendo os
+`Field(description=...)` de `mcp_server/server.py` e escrevendo
+`docs/mcp-tools.md` (+ entrada no mkdocs nav).
+
+Tabela de endpoints REST do README também estava desatualizada (10 de 13
+listados, faltavam os 3 de `/gpu/*`) -- corrigida.

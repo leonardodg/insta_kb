@@ -298,7 +298,19 @@ $ uv run pytest -q
 - Pedido do usuário de atualizar a skill `python-quality-standards`
   (`~/.agents/skills/`) ainda sem conteúdo definido — aguardando ele
   especificar o que entra, já que é skill compartilhada entre projetos.
-- Modelo default (tev1:0.8b / tev1:4b / nimble:9b) só é decidido depois da
-  task 5.
-- Vocabulário final de tags/categoria/tipo é proposta até o usuário revisar
-  (task 4).
+- ✅ Modelo decidido: `nimble:9b` (task 5, confirmado rodando em produção).
+- ✅ Vocabulário final: `CATEGORIA_CANDIDATAS`/`TIPO_CANDIDATAS`/
+  `TAGS_CANDIDATAS` em `core/knowledge/ingest.py`, fixo nosso (não as
+  coleções do Instagram — correção do usuário, ver HANDOFF 2026-10-08).
+- Gerador de doc estático pros 15 tools MCP (equivalente ao Swagger que o
+  REST já tem) — pedido explicitamente registrado como pendência, não
+  construído. Ver HANDOFF 2026-10-08.
+
+## Status final: entregue e validado em produção (2026-10-08)
+
+Rodando o stack completo (`docker compose up api worker mcp`), o worker
+processou a fila real e um documento (`ig_pk=3988268325102807487`,
+`document_id=3907`) saiu com `categoria:tecnologia`, `tipo:tutorial` e
+tags via `nimble:9b`, sem erro. Três bugs reais achados e corrigidos
+nesse processo (`keep_alive`, `SYSTEMONE_URL` duplicada, container
+`ollama` em versão sem `/v1/systemone`) — detalhes em `docs/HANDOFF.md`.
