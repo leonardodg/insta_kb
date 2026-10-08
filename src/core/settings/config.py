@@ -78,6 +78,13 @@ class Settings(BaseSettings):
     VISION_NUM_CTX: int = 4096
     OLLAMA_VISION_MODEL: str = "qwen2.5vl:7b"
 
+    # -- Ollama systemone / decision models (infra/llm/systemone) --
+    # Sem default de modelo ainda: tev1:0.8b / tev1:4b / nimble:9b entram por
+    # parâmetro explícito até a comparação (docs/ai-plans/2026-10-07-
+    # classificador-decisao-systemone.md, task 5) decidir o vencedor.
+    SYSTEMONE_URL: str = "http://localhost:11434"
+    SYSTEMONE_TIMEOUT: float = 60.0
+
     # -- Obsidian export (infra/vault / core/knowledge) --
     VAULT_PATH: str = ""
 
