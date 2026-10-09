@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from sqlalchemy import cast, create_engine, delete, func, select
+from sqlalchemy import cast, create_engine, delete, func, select, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
@@ -302,6 +302,35 @@ def list_ig_pks(session: Session) -> set[str]:
         select(Document.ig_pk).where(Document.ig_pk.isnot(None))
     ).all()
     return {pk for (pk,) in rows if pk is not None}
+
+
+def ig_stats(session: Session) -> dict[str, int]:
+    """Counts behind `scripts/ig_relatorio.sh`'s "--- banco ---" section:
+    how many documents came from Instagram, how many distinct posts that
+    is (duplicates would mean something re-published without dedup), how
+    many still have their media on disk, and how many landed in the last
+    hour (recent-activity signal)."""
+    has_ig_pk = Document.ig_pk.isnot(None)
+    total = session.execute(
+        select(func.count(Document.id)).where(has_ig_pk)
+    ).scalar_one()
+    distinct = session.execute(
+        select(func.count(func.distinct(Document.ig_pk))).where(has_ig_pk)
+    ).scalar_one()
+    with_raw_file = session.execute(
+        select(func.count(Document.id)).where(Document.raw_file_path.isnot(None))
+    ).scalar_one()
+    last_hour = session.execute(
+        select(func.count(Document.id)).where(
+            has_ig_pk, Document.created_at > func.now() - text("interval '1 hour'")
+        )
+    ).scalar_one()
+    return {
+        "total_with_ig_pk": total,
+        "distinct_ig_pk": distinct,
+        "with_raw_file_path": with_raw_file,
+        "created_last_hour": last_hour,
+    }
 
 
 def _apply_catalog_filters(stmt: Any, filters: CatalogFilters):

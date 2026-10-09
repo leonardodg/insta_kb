@@ -25,6 +25,10 @@ QUEUE_DEAD_COUNT = 1
 QUEUE_CONSUMER_COUNT = 1
 DOCUMENTS_WITH_IG_PK = 3
 DEFAULT_LAST_N = 10
+FAKE_TOTAL_WITH_IG_PK = 3
+FAKE_POST_FOLDERS = 2
+FAKE_MEDIA_MB = 1.0
+FAKE_MB_PER_POST = 0.5
 
 
 def _noop_declare(ch: Any) -> None:
@@ -174,3 +178,66 @@ def test_get_progress_missing_state_file_returns_empty(
 
     result = ig_control.get_progress(last_n=DEFAULT_LAST_N)
     assert result == {"ok": True, "last": [], "documents_with_ig_pk": 0}
+
+
+def test_status_report_combines_queue_documents_and_disk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    fake_channel = FakeChannel()
+    fake_conn = FakeConnection(fake_channel)
+    monkeypatch.setattr(ig_control.ig_queue, "connect", lambda: fake_conn)
+    monkeypatch.setattr(ig_control.ig_queue, "close", _noop_close)
+
+    class FakeSession:
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(ig_control.db, "get_session", FakeSession)
+
+    def _ig_stats(session: Any) -> dict[str, int]:
+        return {
+            "total_with_ig_pk": 3,
+            "distinct_ig_pk": 3,
+            "with_raw_file_path": 2,
+            "created_last_hour": 1,
+        }
+
+    monkeypatch.setattr(ig_control.db, "ig_stats", _ig_stats)
+
+    downloads_dir = tmp_path / "ig"
+    (downloads_dir / "post1").mkdir(parents=True)
+    (downloads_dir / "post1" / "video.mp4").write_bytes(b"x" * 1_048_576)
+    (downloads_dir / "post2").mkdir()
+    monkeypatch.setattr(ig_control.settings, "IG_DOWNLOADS_DIR", str(downloads_dir))
+
+    result = ig_control.status_report()
+    assert result["ok"] is True
+    assert result["queue"] == {
+        "ok": True,
+        "queue": ig_control.ig_queue.QUEUE,
+        "ready": QUEUE_READY_COUNT,
+        "dead": QUEUE_DEAD_COUNT,
+        "consumers": QUEUE_CONSUMER_COUNT,
+    }
+    assert result["documents"]["total_with_ig_pk"] == FAKE_TOTAL_WITH_IG_PK
+    assert result["disk"]["exists"] is True
+    assert result["disk"]["post_folders"] == FAKE_POST_FOLDERS
+    assert result["disk"]["media_mb"] == FAKE_MEDIA_MB
+    assert result["disk"]["mb_per_post"] == FAKE_MB_PER_POST
+
+
+def test_status_report_wraps_broker_errors(monkeypatch: pytest.MonkeyPatch):
+    def boom() -> Any:
+        raise ConnectionError("broker down")
+
+    monkeypatch.setattr(ig_control.ig_queue, "connect", boom)
+
+    result = ig_control.status_report()
+    assert result["ok"] is False
+    assert "ig_queue_status failed" in result["error"]
+
+
+def test_disk_usage_reports_missing_directory(tmp_path: Path):
+    missing = tmp_path / "does-not-exist"
+    result = ig_control._disk_usage(str(missing))  # pyright: ignore[reportPrivateUsage]
+    assert result == {"dir": str(missing), "exists": False}

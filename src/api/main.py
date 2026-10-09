@@ -33,6 +33,7 @@ from core.contracts import (
     ProgressOk,
     QueueStatusOk,
     SearchOk,
+    StatusReportOk,
 )
 from core.knowledge import knowledge
 from core.settings.config import settings
@@ -126,6 +127,20 @@ async def ig_queue_status_endpoint() -> QueueStatusOk | ErrResult:
     in `ig.saved`, how many are dead-lettered in `ig.saved.dead`, and how
     many consumers (the ig-worker daemon) are currently attached."""
     return ig_control.queue_status()
+
+
+@app.get(
+    "/ig/status-report",
+    tags=["instagram"],
+    summary="Queue + database + disk snapshot of the IG pipeline",
+)
+async def ig_status_report_endpoint() -> StatusReportOk | ErrResult:
+    """Mirrors the `ig_status_report` MCP tool: the read-only, generic
+    part of `scripts/ig_relatorio.sh` (queue depth, document counts,
+    `downloads/ig` disk usage) in a single call. GPU and the historical
+    disk-usage CSV are left out -- both are tied to a specific 2026-08-10
+    campaign's paths, not generic pipeline state."""
+    return ig_control.status_report()
 
 
 @app.get(

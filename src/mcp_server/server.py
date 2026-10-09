@@ -48,6 +48,7 @@ from core.contracts import (
     QueueStatusOk,
     ReindexOk,
     SearchOk,
+    StatusReportOk,
 )
 from core.knowledge import knowledge
 from core.settings.config import settings
@@ -142,6 +143,16 @@ def ig_worker_start() -> ControlCommandOk | ErrResult:
 def ig_worker_stop() -> ControlCommandOk | ErrResult:
     """Envia o comando 'stop' ao daemon ig-worker (pausa o consumo da fila)."""
     return ig_control.publish_control_command("stop")
+
+
+@mcp.tool()
+def ig_status_report() -> StatusReportOk | ErrResult:
+    """Retrato read-only do pipeline de IG: fila (`ready`/`dead`/
+    `consumers`), banco (documentos com `ig_pk`, distintos, com mídia em
+    disco, criados na última hora) e disco (MB usado em `downloads/ig`,
+    pastas de post, MB/post, espaço livre). Equivalente da seção read-only
+    de `scripts/ig_relatorio.sh`, sem GPU nem histórico de disco."""
+    return ig_control.status_report()
 
 
 @mcp.tool()

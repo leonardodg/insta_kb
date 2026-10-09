@@ -232,6 +232,7 @@ still works: `MCP_TRANSPORT=stdio uv run python src/mcp_server/server.py`.
 | `ig_worker_start` | Resume the worker (publishes a `start` control message) |
 | `ig_worker_stop` | Pause the worker — use before anything GPU-heavy on a shared card |
 | `ig_get_progress` | Last N posts processed, from the worker's state file |
+| `ig_status_report` | Snapshot: queue depth + document counts + `downloads/ig` disk usage, in one call |
 | `ig_import_post` | Import a single post by link, with high priority on `ig.saved` (doesn't need to be in "saved") |
 | `ig_import_status` | Check whether a post published by `ig_import_post` has been processed yet |
 
@@ -289,7 +290,7 @@ print(server.ig_import_post(
 
 ## 🌐 REST API
 
-13 endpoints, `src/api/main.py`, every one a thin wrapper around the same
+14 endpoints, `src/api/main.py`, every one a thin wrapper around the same
 function its MCP-tool counterpart calls. Full interactive docs at `/docs`
 (Swagger) and `/redoc` once the server is running.
 
@@ -297,6 +298,7 @@ function its MCP-tool counterpart calls. Full interactive docs at `/docs`
 |---|---|
 | `GET /healthcheck` | — (process liveness only) |
 | `GET /ig/queue-status` | `ig_queue_status` |
+| `GET /ig/status-report` | `ig_status_report` |
 | `GET /ig/progress` | `ig_get_progress` |
 | `POST /ig/worker/start` | `ig_worker_start` |
 | `POST /ig/worker/stop` | `ig_worker_stop` |

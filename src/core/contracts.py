@@ -71,6 +71,20 @@ class ProgressOk(TypedDict):
     documents_with_ig_pk: int
 
 
+class StatusReportOk(TypedDict):
+    """Retorno de `services.ig_control.status_report` -- consolida as
+    seções read-only de `scripts/ig_relatorio.sh` (fila, banco, disco) numa
+    única chamada. Deixadas de fora: GPU (`nvidia-smi`, não alocada no
+    container do MCP/API) e a série histórica em `disco.csv`/o grep do
+    `worker.log` (ambos amarrados ao caminho de uma campanha específica de
+    2026-08-10, não generalizáveis sem reprojetar)."""
+
+    ok: Literal[True]
+    queue: dict[str, Any]
+    documents: dict[str, Any]
+    disk: dict[str, Any]
+
+
 class ImportPostOk(TypedDict):
     """Retorno de `services.ig_import.import_post` -- publicação assíncrona
     (não o documento pronto: ver `ImportStatusOk`/`ig_import_status`)."""
