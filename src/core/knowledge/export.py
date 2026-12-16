@@ -43,6 +43,13 @@ def _document_to_dict(doc: Any) -> dict[str, Any]:
         "transcription_text": doc.transcription_text,
         "ig_pk": doc.ig_pk,
         "llm_model": doc.llm_model,
+        "created_at": doc.created_at,
+        "duration_seconds": doc.duration_seconds,
+        # Sem coluna própria no banco -- não dá pra saber aqui se um
+        # `type: video` exportado era carrossel misto ou vídeo puro (só o
+        # `.md` escrito na hora da ingestão sabia). Cai pro `type`, mesmo
+        # default de `_save_document_with`.
+        "media_kind": doc.type,
     }
 
 

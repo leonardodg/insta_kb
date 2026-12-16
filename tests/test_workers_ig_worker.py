@@ -718,6 +718,153 @@ def test_process_message_carousel_all_images_fail_names_the_count():
     assert "3" in (result.get("error") or "")
 
 
+def test_process_message_video_duration_from_transcribe_takes_priority():
+    """Regressão (2026-10-10): `duration_seconds` do Instagram (`dl`/
+    `message`) só vem quando a mídia é baixada autenticada de verdade --
+    nunca no caminho comum de reaproveitar o disco. A duração calculada
+    pela transcrição (`tr["duration"]`, faster_whisper) é sempre confiável
+    e tem prioridade."""
+    message = {"ig_pk": "1", "duration_seconds": 999.0}
+    ingest_calls: dict[str, Any] = {}
+
+    def fake_ingest(text: str, **kwargs: Any) -> dict[str, Any]:
+        ingest_calls["meta"] = kwargs["meta"]
+        return {"ok": True, "document_id": 1}
+
+    mod.process_message(
+        message,
+        deps=mod.ProcessDeps(
+            download=lambda m: {"ok": True, "filepaths": ["/tmp/x.mp4"]},
+            transcribe=lambda fp: {
+                "ok": True,
+                "text": "fala",
+                "language": "pt",
+                "duration": DURATION_SECONDS,
+            },
+            describe=None,
+            read_screen=lambda fp: {"ok": True, "text": "", "descricao": ""},
+            ingest=fake_ingest,
+        ),
+    )
+    assert ingest_calls["meta"]["duration_seconds"] == DURATION_SECONDS
+
+
+def test_process_message_mixed_carousel_transcribes_video_and_describes_images():
+    """Carrossel com vídeo E imagem junto: antes, um descartava o outro
+    por completo (bug pego 2026-10-10). Agora transcreve o vídeo E
+    descreve as imagens, combinando os dois no mesmo texto."""
+    message = {"ig_pk": "7", "title": "Post misto de verdade"}
+    mixed = ["/tmp/a.jpg", "/tmp/b.mp4", "/tmp/c.jpg"]
+    described: list[str] = []
+
+    def describe_images(fp: str) -> dict[str, Any]:
+        described.append(fp)
+        return {"ok": True, "conteudo_principal": f"desc {Path(fp).stem}"}
+
+    ingest_calls: dict[str, Any] = {}
+
+    def fake_ingest(text: str, **kwargs: Any) -> dict[str, Any]:
+        ingest_calls["text"] = text
+        ingest_calls["meta"] = kwargs["meta"]
+        return {"ok": True, "document_id": 42}
+
+    result = mod.process_message(
+        message,
+        deps=mod.ProcessDeps(
+            download=lambda m: {"ok": True, "filepaths": list(mixed)},
+            transcribe=lambda fp: {
+                "ok": True,
+                "text": "fala do vídeo",
+                "language": "pt",
+                "duration": DURATION_SECONDS,
+            },
+            describe=describe_images,
+            read_screen=lambda fp: {"ok": True, "text": "", "descricao": ""},
+            ingest=fake_ingest,
+        ),
+    )
+    assert result["status"] == "done"
+    assert described == ["/tmp/a.jpg", "/tmp/c.jpg"]  # só as imagens, não o .mp4
+    assert "fala do vídeo" in ingest_calls["text"]
+    assert "desc a" in ingest_calls["text"]
+    assert "desc c" in ingest_calls["text"]
+    assert ingest_calls["meta"]["doc_type"] == "video"
+    assert ingest_calls["meta"]["duration_seconds"] == DURATION_SECONDS
+
+
+def test_process_message_media_kind_in_meta_distinguishes_mixed_from_pure_video():
+    """`media_kind` no meta do ingest -- pro frontmatter `.md` distinguir
+    carrossel misto de vídeo puro, já que os dois salvam `doc_type`
+    "video" no banco."""
+    ingest_calls: dict[str, Any] = {}
+
+    def fake_ingest(text: str, **kwargs: Any) -> dict[str, Any]:
+        ingest_calls["media_kind"] = kwargs["meta"]["media_kind"]
+        return {"ok": True, "document_id": 1}
+
+    # Vídeo puro.
+    mod.process_message(
+        {"ig_pk": "1"},
+        deps=mod.ProcessDeps(
+            download=lambda m: {"ok": True, "filepaths": ["/tmp/x.mp4"]},
+            transcribe=lambda fp: {"ok": True, "text": "fala", "language": "pt"},
+            describe=None,
+            read_screen=lambda fp: {"ok": True, "text": "", "descricao": ""},
+            ingest=fake_ingest,
+        ),
+    )
+    assert ingest_calls["media_kind"] == "video"
+
+    # Carrossel misto.
+    mod.process_message(
+        {"ig_pk": "2"},
+        deps=mod.ProcessDeps(
+            download=lambda m: {"ok": True, "filepaths": ["/tmp/a.jpg", "/tmp/b.mp4"]},
+            transcribe=lambda fp: {"ok": True, "text": "fala", "language": "pt"},
+            describe=lambda fp: {"ok": True, "conteudo_principal": "desc"},
+            read_screen=lambda fp: {"ok": True, "text": "", "descricao": ""},
+            ingest=fake_ingest,
+        ),
+    )
+    assert ingest_calls["media_kind"] == "mixed"
+
+    # Imagem pura.
+    mod.process_message(
+        {"ig_pk": "3"},
+        deps=mod.ProcessDeps(
+            download=lambda m: {"ok": True, "filepaths": ["/tmp/a.jpg"]},
+            transcribe=None,
+            describe=lambda fp: {"ok": True, "conteudo_principal": "desc"},
+            read_screen=lambda fp: {"ok": True, "text": "", "descricao": ""},
+            ingest=fake_ingest,
+        ),
+    )
+    assert ingest_calls["media_kind"] == "image"
+
+
+def test_process_message_mixed_carousel_video_transcribe_fails_keeps_images():
+    """Se a transcrição do vídeo falhar, o carrossel não deve morrer --
+    segue com as imagens descritas (mesma tolerância que uma imagem ruim
+    já tinha)."""
+    message = {"ig_pk": "8", "title": "Post misto"}
+    mixed = ["/tmp/a.jpg", "/tmp/b.mp4"]
+
+    def describe_images(fp: str) -> dict[str, Any]:
+        return {"ok": True, "conteudo_principal": "sobrevivi"}
+
+    result = mod.process_message(
+        message,
+        deps=mod.ProcessDeps(
+            download=lambda m: {"ok": True, "filepaths": list(mixed)},
+            transcribe=lambda fp: {"ok": False, "error": "falhou"},
+            describe=describe_images,
+            read_screen=lambda fp: {"ok": True, "text": "", "descricao": ""},
+            ingest=_ingest_returning({"ok": True, "document_id": 1}),
+        ),
+    )
+    assert result["status"] == "done"
+
+
 def test_existing_media_empty_when_dir_missing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):

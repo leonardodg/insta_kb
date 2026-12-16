@@ -109,6 +109,13 @@ class ImportStatusOk(TypedDict):
     document_id: NotRequired[int | None]
     title: NotRequired[str | None]
     tags: NotRequired[list[str] | None]
+    # Caminho do .md no VAULT_PATH, só quando status="done" E o arquivo
+    # existe de verdade no disco (write_markdown_copy é best-effort -- pode
+    # ter sido pulado por VAULT_PATH ausente, ou por gerar_markdown=False em
+    # ig_import_post). Recalculado de forma determinística (ver
+    # infra.vault.vault.markdown_path), não lido de uma coluna nova no
+    # banco.
+    md_path: NotRequired[str | None]
 
 
 class ExportSearchOk(TypedDict):
@@ -163,6 +170,16 @@ class DocBuilt(TypedDict):
     # pra process_message incluir no `filepaths` do ProcessResult, senão
     # `discard_media` nunca a apaga (bug real, 2026-10-08).
     capa: NotRequired[str | None]
+    # Duração do(s) vídeo(s) transcritos, em segundos -- vem de
+    # `Transcriber`/faster_whisper (`info.duration`), já calculada durante a
+    # transcrição, sem custo extra. Presente quando `doc_type == "video"`
+    # ou quando um carrossel misto tinha vídeo; ausente (None) pra
+    # carrossel 100% imagem. Corrige `documents.duration_seconds` ficar
+    # vazio pra quase todo vídeo (25 de 3136 antes do fix de 2026-10-10) --
+    # o metadado de engajamento do Instagram (`media.video_duration`) só
+    # vinha quando a mídia era baixada de verdade, nunca no caminho comum
+    # de reaproveitar o disco.
+    duration_seconds: NotRequired[float | None]
 
 
 class DocBuiltErr(TypedDict, total=False):
@@ -229,6 +246,11 @@ class IngestMeta(TypedDict, total=False):
     comment_count: int | None
     duration_seconds: float | None
     published_at: datetime | None
+    # "video" | "image" | "mixed" -- só pra distinguir no .md (frontmatter
+    # `media_kind`) carrossel misto de vídeo puro, já que os dois salvam
+    # `type: video`. Cai pra `doc_type` em `ingest_text` quando ausente
+    # (ingest de texto/markdown manual nunca passa isto).
+    media_kind: str
 
 
 # ── (b) Protocol nos callables já injetados (F4b) ──────────────────────────

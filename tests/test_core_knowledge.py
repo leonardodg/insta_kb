@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from core.knowledge import knowledge, query
+from core.knowledge import ingest, knowledge, query
 
 
 class FakeSession:
@@ -40,6 +40,7 @@ class FakeDoc:
         self.llm_model = kw.get("llm_model")
         self.objectives = kw.get("objectives")
         self.created_at = kw.get("created_at", "2026-01-01")
+        self.duration_seconds = kw.get("duration_seconds")
 
 
 def test_ingest_text_empty_text_short_circuits():
@@ -203,6 +204,136 @@ def test_ingest_text_write_vault_absent_keeps_current_behavior(
     assert result["ok"] is True
     assert len(calls) == 1
     assert result["vault"]["path"] == "/vault/Knowledge/x.md"
+
+
+def test_ingest_text_vault_doc_includes_objectives_ig_pk_llm_model_created_at(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Regressão (bug desde o commit inicial do projeto, a773f2c): o dict
+    passado a `vault.write_markdown_copy` tinha só 9 campos, sem
+    `objectives`/`ig_pk`/`llm_model`/`created_at` -- mesmo esses campos
+    estando salvos corretamente no Postgres. Todo `.md` gerado por
+    `ingest_text`/`ingest_video`/`ingest_audio` saía com '## Objetivos'
+    vazio e frontmatter `ig_pk:`/`llm_model:` em branco."""
+    _ingest_text_happy_deps(monkeypatch)
+
+    captured: dict[str, Any] = {}
+
+    def _write_markdown_copy(doc: Any, path: Any) -> dict[str, Any]:
+        captured.update(doc)
+        return {"ok": True, "skipped": False, "path": "/vault/Knowledge/x.md"}
+
+    monkeypatch.setattr(knowledge.vault, "write_markdown_copy", _write_markdown_copy)
+
+    result = knowledge.ingest_text(
+        "conteúdo de teste",
+        meta={"ig_pk": "999", "doc_type": "video", "media_kind": "mixed"},
+    )
+    assert result["ok"] is True
+    assert captured["objectives"] == "a"
+    assert captured["ig_pk"] == "999"
+    assert captured["llm_model"] == "lfm2:24b"
+    assert captured["created_at"] == "2026-01-01"
+    assert captured["media_kind"] == "mixed"
+    assert captured["duration_seconds"] is None
+
+
+DURATION_SECONDS_RESUMO = 125.4
+
+
+def test_ingest_text_video_summary_gets_duration_prefix(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Pedido do usuário (2026-10-10): resumo de post do tipo vídeo inclui
+    a duração, formatada por código (não depende do LLM escrever certo)."""
+    session = _ingest_text_happy_deps(monkeypatch)
+    saved: dict[str, Any] = {}
+
+    def fake_save_document(sess: Any, draft: Any, **kwargs: Any) -> FakeDoc:
+        saved.update(draft)
+        return FakeDoc(**draft)
+
+    monkeypatch.setattr(knowledge.db, "save_document", fake_save_document)
+    monkeypatch.setattr(
+        knowledge.vault, "write_markdown_copy", _write_markdown_copy_noop
+    )
+
+    result = knowledge.ingest_text(
+        "conteúdo de teste",
+        meta={"doc_type": "video", "duration_seconds": DURATION_SECONDS_RESUMO},
+    )
+    assert result["ok"] is True
+    assert saved["summary"] == "Vídeo de 2m05s. um resumo"
+    assert session.closed is True
+
+
+def test_ingest_text_non_video_summary_has_no_duration_prefix(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    _ingest_text_happy_deps(monkeypatch)
+    saved: dict[str, Any] = {}
+
+    def fake_save_document(sess: Any, draft: Any, **kwargs: Any) -> FakeDoc:
+        saved.update(draft)
+        return FakeDoc(**draft)
+
+    monkeypatch.setattr(knowledge.db, "save_document", fake_save_document)
+    monkeypatch.setattr(
+        knowledge.vault, "write_markdown_copy", _write_markdown_copy_noop
+    )
+
+    result = knowledge.ingest_text(
+        "conteúdo de teste",
+        meta={"doc_type": "image", "duration_seconds": DURATION_SECONDS_RESUMO},
+    )
+    assert result["ok"] is True
+    assert saved["summary"] == "um resumo"
+
+
+def test_save_document_with_vault_doc_includes_objectives_ig_pk_llm_model(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Mesma regressão de
+    test_ingest_text_vault_doc_includes_objectives_ig_pk_llm_model_created_at,
+    só que no outro caminho que monta esse dict
+    (`_save_document_with`, usado por `ingest_markdown`)."""
+    session = FakeSession()
+    monkeypatch.setattr(ingest.db, "get_session", lambda: session)
+
+    def fake_save_document(sess: Any, draft: Any, **kwargs: Any) -> FakeDoc:
+        return FakeDoc(**draft)
+
+    monkeypatch.setattr(ingest.db, "save_document", fake_save_document)
+
+    captured: dict[str, Any] = {}
+
+    def _write_markdown_copy(doc: Any, path: Any) -> dict[str, Any]:
+        captured.update(doc)
+        return {"ok": True, "skipped": False, "path": "/vault/Knowledge/x.md"}
+
+    monkeypatch.setattr(ingest.vault, "write_markdown_copy", _write_markdown_copy)
+
+    draft: Any = {
+        "type": "document",
+        "source_url": None,
+        "platform": "obsidian",
+        "title": "x",
+        "language": "pt",
+        "transcription_text": "texto",
+        "summary": "resumo",
+        "tutorial": "tutorial",
+        "objectives": "obj 1\nobj 2",
+        "tags": ["a"],
+        "raw_file_path": None,
+        "llm_provider": None,
+        "llm_model": "lfm2:24b",
+        "ig_pk": "999",
+    }
+    result = ingest._save_document_with(draft)  # pyright: ignore[reportPrivateUsage]
+    assert result["ok"] is True
+    assert captured["objectives"] == "obj 1\nobj 2"
+    assert captured["ig_pk"] == "999"
+    assert captured["llm_model"] == "lfm2:24b"
 
 
 def _write_markdown_copy_noop(doc: Any, path: Any) -> dict[str, Any]:

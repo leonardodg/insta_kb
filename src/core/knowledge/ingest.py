@@ -205,6 +205,23 @@ def _extract_section(body: str, heading: str = "Summary") -> str | None:
     return text or None
 
 
+def _formatar_duracao(segundos: float) -> str:
+    """`125.4` -> "2m05s"; `47.0` -> "47s"; `3725.0` -> "1h02m05s".
+
+    Usado só pro prefixo do resumo de vídeo (`"Vídeo de 2m05s. <resumo>"`)
+    -- formato fixo gerado por código, não pelo LLM, pra não depender do
+    modelo escrever a duração certa.
+    """
+    total = int(round(segundos))
+    h, resto = divmod(total, 3600)
+    m, s = divmod(resto, 60)
+    if h:
+        return f"{h}h{m:02d}m{s:02d}s"
+    if m:
+        return f"{m}m{s:02d}s"
+    return f"{s}s"
+
+
 def ingest_text(text: str, *, meta: IngestMeta | None = None) -> dict[str, Any]:
     """Summarize+document `text` via the LLM and store it in the knowledge base.
 
@@ -229,6 +246,7 @@ def ingest_text(text: str, *, meta: IngestMeta | None = None) -> dict[str, Any]:
     title = meta.get("title")
     platform = meta.get("platform", "manual")
     doc_type = meta.get("doc_type", "text")
+    media_kind = meta.get("media_kind") or doc_type
     language = meta.get("language", "pt")
     ig_pk = meta.get("ig_pk")
     extra_tags = meta.get("extra_tags")
@@ -256,6 +274,13 @@ def ingest_text(text: str, *, meta: IngestMeta | None = None) -> dict[str, Any]:
 
     tags = list(dict.fromkeys([t for t in generated_tags + (extra_tags or []) if t]))
 
+    # Prefixo "Vídeo de 2m05s. " só no summary salvo (banco + .md) -- o
+    # título (derivado de gen["resumo"] cru) e a classificação já rodaram
+    # sobre o texto original, então não varia com isso.
+    resumo = gen.get("resumo")
+    if doc_type == "video" and duration_seconds and resumo:
+        resumo = f"Vídeo de {_formatar_duracao(duration_seconds)}. {resumo}"
+
     session = db.get_session()
     try:
         draft: DocumentDraft = {
@@ -266,7 +291,7 @@ def ingest_text(text: str, *, meta: IngestMeta | None = None) -> dict[str, Any]:
             or (gen["resumo"][:80] if gen.get("resumo") else "sem título"),
             "language": language,
             "transcription_text": text,
-            "summary": gen.get("resumo"),
+            "summary": resumo,
             "tutorial": gen.get("tutorial"),
             "objectives": "\n".join(gen.get("objetivos") or []),
             "tags": tags,
@@ -292,11 +317,17 @@ def ingest_text(text: str, *, meta: IngestMeta | None = None) -> dict[str, Any]:
             "title": doc.title,
             "summary": doc.summary,
             "tutorial": doc.tutorial,
+            "objectives": doc.objectives,
             "tags": doc.tags,
             "source_url": doc.source_url,
             "platform": doc.platform,
             "type": doc.type,
             "transcription_text": doc.transcription_text,
+            "ig_pk": doc.ig_pk,
+            "llm_model": doc.llm_model,
+            "created_at": doc.created_at,
+            "duration_seconds": doc.duration_seconds,
+            "media_kind": media_kind,
         }
     except Exception as e:
         session.rollback()
@@ -571,11 +602,17 @@ def _save_document_with(draft: DocumentDraft) -> dict[str, Any]:
             "title": doc.title,
             "summary": doc.summary,
             "tutorial": doc.tutorial,
+            "objectives": doc.objectives,
             "tags": doc.tags,
             "source_url": doc.source_url,
             "platform": doc.platform,
             "type": doc.type,
             "transcription_text": doc.transcription_text,
+            "ig_pk": doc.ig_pk,
+            "llm_model": doc.llm_model,
+            "created_at": doc.created_at,
+            "duration_seconds": doc.duration_seconds,
+            "media_kind": doc.type,
         }
     except Exception as e:
         session.rollback()

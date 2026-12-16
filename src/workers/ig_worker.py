@@ -127,6 +127,61 @@ WHISPER_MODEL = settings.WHISPER_MODEL
 WHISPER_DEVICE = settings.WHISPER_DEVICE
 
 
+def _transcribe_video_section(
+    video_path: str,
+    *,
+    transcribe: Transcriber,
+    read_screen: ScreenReader | None,
+) -> dict[str, Any]:
+    """Transcribe one video file + read its screen text/capa/duration.
+
+    Extracted out of `_build_video_document` so `_build_mixed_carousel_
+    document` (carrossel com vídeo no meio) reúsa exatamente a mesma lógica
+    -- antes, carrossel misto simplesmente IGNORAVA o vídeo inteiro (fala,
+    tela e duração), não só a duração.
+
+    Returns {"ok": True, "fala", "tela", "descricao_video", "capa",
+    "duration_seconds", "lang"} or {"ok": False, "error"}.
+    """
+    tr = transcribe(video_path)
+    if not tr.get("ok"):
+        return {"ok": False, "error": tr.get("error", "transcribe failed")}
+    fala = (tr.get("text") or "").strip()
+    lang = tr.get("language", "pt") if fala else "pt"
+    # `info.duration` do faster_whisper -- já calculada durante a
+    # transcrição, nenhuma chamada/arquivo extra. Mais confiável que
+    # `media.video_duration` do Instagram, que só vem quando a mídia é
+    # baixada de verdade (nunca no caminho comum de reaproveitar o disco).
+    duration_seconds = tr.get("duration")
+
+    tela = ""
+    descricao_video = ""
+    capa: str | None = None
+    if read_screen is not None:
+        rs = read_screen(video_path)
+        if rs.get("ok"):
+            tela = (rs.get("text") or "").strip()
+            descricao_video = (rs.get("descricao") or "").strip()
+            # `capa.jpg` é gravada ao lado do vídeo por `guardar_capa`
+            # (workers/screen.py), fora da lista de `filepaths` baixados --
+            # sem propagar o caminho aqui, `_discard_media`/`discard_media`
+            # nunca a apagam, e ela sobra em disco pra sempre mesmo com
+            # IG_DELETE_AFTER_INGEST=True (bug real, 2026-10-08).
+            capa = rs.get("capa")
+        else:
+            logger.warning("leitura de tela falhou: %s", rs.get("error"))
+
+    return {
+        "ok": True,
+        "fala": fala,
+        "tela": tela,
+        "descricao_video": descricao_video,
+        "capa": capa,
+        "duration_seconds": duration_seconds,
+        "lang": lang,
+    }
+
+
 def _build_video_document(
     message: dict[str, Any],
     dl: dict[str, Any],
@@ -140,8 +195,8 @@ def _build_video_document(
     Split out of `process_message` (which was tripping PLR0911/PLR0912/
     PLR0915) -- this is the whole "video" branch, pure and self-contained.
 
-    Returns {"ok": True, "text", "lang", "doc_type": "video"} or
-    {"ok": False, "error", "filepaths", ["permanent"]}.
+    Returns {"ok": True, "text", "lang", "doc_type": "video",
+    "duration_seconds"} or {"ok": False, "error", "filepaths", ["permanent"]}.
     """
     if transcribe is None:
         return {
@@ -149,37 +204,22 @@ def _build_video_document(
             "error": "no transcribe provided for video",
             "filepaths": filepaths,
         }
-    tr = transcribe(filepaths[0])
-    if not tr.get("ok"):
-        return {
-            "ok": False,
-            "error": tr.get("error", "transcribe failed"),
-            "filepaths": filepaths,
-        }
-    text, lang = tr["text"], tr.get("language", "pt")
-
-    tela = ""
-    descricao_video = ""
-    capa: str | None = None
-    if read_screen is not None:
-        rs = read_screen(filepaths[0])
-        if rs.get("ok"):
-            tela = (rs.get("text") or "").strip()
-            descricao_video = (rs.get("descricao") or "").strip()
-            # `capa.jpg` é gravada ao lado do vídeo por `guardar_capa`
-            # (workers/screen.py), fora da lista de `filepaths` baixados --
-            # sem propagar o caminho aqui, `_discard_media`/`discard_media`
-            # nunca a apagam, e ela sobra em disco pra sempre mesmo com
-            # IG_DELETE_AFTER_INGEST=True (bug real, 2026-10-08).
-            capa = rs.get("capa")
-        else:
-            logger.warning("leitura de tela falhou: %s", rs.get("error"))
+    section = _transcribe_video_section(
+        filepaths[0], transcribe=transcribe, read_screen=read_screen
+    )
+    if not section["ok"]:
+        return {"ok": False, "error": section["error"], "filepaths": filepaths}
+    fala, tela, descricao_video = (
+        section["fala"],
+        section["tela"],
+        section["descricao_video"],
+    )
+    lang = section["lang"]
 
     legenda = (
         dl.get("caption") or message.get("caption") or message.get("title") or ""
     ).strip()
 
-    fala = (text or "").strip()
     partes: list[str] = []
     if fala:
         partes.append(fala)
@@ -191,8 +231,6 @@ def _build_video_document(
         partes.append(f"--- legenda ---\n{legenda}")
     text = "\n\n".join(partes)
 
-    if not fala:
-        lang = "pt"
     logger.info(
         "ig_pk=%s: fala=%d tela=%d descrição=%d legenda=%d caracteres",
         message.get("ig_pk"),
@@ -220,7 +258,8 @@ def _build_video_document(
         "text": text,
         "lang": lang,
         "doc_type": "video",
-        "capa": capa,
+        "capa": section["capa"],
+        "duration_seconds": section["duration_seconds"],
     }
 
 
@@ -329,12 +368,165 @@ def _build_image_document(
     }
 
 
+def _describe_images_section(
+    imagens: list[str],
+    *,
+    describe: Describer | None,
+    read_screen: ScreenReader | None,
+) -> dict[str, Any]:
+    """Describe each image + merge their screen text. Extracted out of
+    `_build_mixed_carousel_document` só pra manter o branch count dela sob
+    controle (PLR0912) -- mesmo laço que `_build_image_document` já tinha
+    inline.
+
+    Returns {"descricao", "tela", "falhas": [erro, ...]}.
+    """
+    if describe is None:
+        return {"descricao": "", "tela": "", "falhas": []}
+    pieces: list[str] = []
+    escritos: list[str] = []
+    falhas: list[str] = []
+    for fp in imagens:
+        r = _describe_one_image(fp, describe=describe, read_screen=read_screen)
+        if not r["ok"]:
+            falhas.append(r["error"])
+            logger.warning("descrição falhou em %s: %s", Path(fp).name, r["error"])
+            continue
+        pieces.append(r["piece"])
+        if r["screen_text"]:
+            escritos.append(r["screen_text"])
+    return {
+        "descricao": "\n\n".join(p for p in pieces if p),
+        "tela": merge_screen_text(escritos),
+        "falhas": falhas,
+        "n_descritas": len(pieces),
+    }
+
+
+def _build_mixed_carousel_document(  # noqa: PLR0913 -- mesma assinatura de deps injetadas que _build_video_document/_build_image_document, +1 por combinar as duas (transcribe e describe)
+    message: dict[str, Any],
+    dl: dict[str, Any],
+    filepaths: list[str],
+    *,
+    transcribe: Transcriber | None,
+    describe: Describer | None,
+    read_screen: ScreenReader | None,
+) -> DocBuilt | DocBuiltErr:
+    """Carrossel com vídeo E imagem juntos -- transcreve o(s) vídeo(s) E
+    descreve a(s) imagem(ns), em vez de um ignorar o outro.
+
+    Antes desta função, `process_message` decidia o caminho inteiro pelo
+    PRIMEIRO arquivo baixado: carrossel com imagem na frente ia pra
+    `_build_image_document`, que descartava qualquer vídeo por completo
+    (nem a fala entrava no texto); carrossel com vídeo na frente ia pra
+    `_build_video_document`, que só olhava esse primeiro arquivo e
+    descartava o resto das imagens. Bug real, pego 2026-10-10 investigando
+    por que `duration_seconds` ficava vazio.
+
+    Transcreve só o PRIMEIRO vídeo do carrossel (igual a `_build_video_
+    document` fazia pro próprio vídeo) -- um carrossel do Instagram com
+    mais de um vídeo é o caso raro, não o comum; se aparecer, o(s) extra(s)
+    entra(m) como imagem seria errado, então por ora ficam de fora do
+    texto (mas não impedem o resto do carrossel de ser processado).
+
+    `doc_type` sai "video": há conteúdo falado pra classificar, e é o tipo
+    que carrega `duration_seconds`.
+
+    Returns {"ok": True, "text", "lang", "doc_type": "video",
+    "duration_seconds"} or {"ok": False, "error", "filepaths"}.
+    """
+    videos = [fp for fp in filepaths if classify_file(fp) == "video"]
+    imagens = [fp for fp in filepaths if classify_file(fp) == "image"]
+
+    video_section: dict[str, Any] | None = None
+    if videos and transcribe is not None:
+        video_section = _transcribe_video_section(
+            videos[0], transcribe=transcribe, read_screen=read_screen
+        )
+        if not video_section["ok"]:
+            logger.warning(
+                "ig_pk=%s: transcrição do vídeo do carrossel falhou: %s",
+                message.get("ig_pk"),
+                video_section["error"],
+            )
+            video_section = None
+
+    img_section = _describe_images_section(
+        imagens, describe=describe, read_screen=read_screen
+    )
+
+    if video_section is None and not img_section["descricao"]:
+        falhas = img_section["falhas"]
+        error = (
+            f"describe falhou em todas as {len(falhas)} imagem(ns): {falhas[0]}"
+            if falhas
+            else "carrossel misto sem vídeo transcrito e sem imagem descrita"
+        )
+        return {"ok": False, "error": error, "filepaths": filepaths}
+
+    fala = video_section["fala"] if video_section else ""
+    tela_video = video_section["tela"] if video_section else ""
+    descricao_video = video_section["descricao_video"] if video_section else ""
+    descricao_imagem = img_section["descricao"]
+    tela_imagem = img_section["tela"]
+    legenda = (
+        dl.get("caption") or message.get("caption") or message.get("title") or ""
+    ).strip()
+
+    partes: list[str] = []
+    if fala:
+        partes.append(fala)
+    if tela_video:
+        partes.append(f"--- texto na tela do vídeo ---\n{tela_video}")
+    if descricao_video:
+        partes.append(f"--- descrição do vídeo ---\n{descricao_video}")
+    if tela_imagem:
+        partes.append(f"--- texto na imagem ---\n{tela_imagem}")
+    if descricao_imagem:
+        partes.append(f"--- descrição da imagem ---\n{descricao_imagem}")
+    if legenda:
+        partes.append(f"--- legenda ---\n{legenda}")
+    text = "\n\n".join(partes)
+
+    logger.info(
+        "ig_pk=%s: carrossel misto -- fala=%d tela_video=%d descrição_video=%d "
+        "imagens_descritas=%d/%d legenda=%d caracteres",
+        message.get("ig_pk"),
+        len(fala),
+        len(tela_video),
+        len(descricao_video),
+        img_section["n_descritas"],
+        len(imagens),
+        len(legenda),
+    )
+    if not text.strip():
+        return {
+            "ok": False,
+            "error": "sem fala, sem descrição de imagem e sem legenda",
+            "permanent": True,
+            "filepaths": filepaths,
+        }
+    return {
+        "ok": True,
+        "text": text,
+        "lang": (video_section["lang"] if video_section else "pt"),
+        "doc_type": "video",
+        "capa": video_section["capa"] if video_section else None,
+        "duration_seconds": (
+            video_section["duration_seconds"] if video_section else None
+        ),
+    }
+
+
 def process_message(message: dict[str, Any], *, deps: ProcessDeps) -> ProcessResult:
     """Download -> transcribe/describe -> ingest. Pure; all IO injected via
     `deps` (ver `ProcessDeps`).
 
-    Videos transcribe the first downloaded file. Images/carousels describe
-    cada arquivo de IMAGEM e juntam os `conteudo_principal` num texto só.
+    Vídeo puro transcreve o primeiro arquivo baixado. Carrossel 100% imagem
+    descreve cada arquivo e junta os `conteudo_principal` num texto só.
+    Carrossel MISTO (vídeo + imagem) transcreve o vídeo E descreve as
+    imagens, combinando os dois (ver `_build_mixed_carousel_document` --
+    antes, um descartava o outro por completo, bug pego 2026-10-10).
     Categoria/tipo/tags são decididos por `deps.ingest` (via systemone,
     vocabulário fixo nosso) sobre o texto já montado -- não mais pela visão
     por imagem nem pelas coleções do Instagram, o que também corrige vídeo
@@ -350,8 +542,24 @@ def process_message(message: dict[str, Any], *, deps: ProcessDeps) -> ProcessRes
     if not filepaths:
         return {"status": "error", "error": "no file downloaded"}
 
-    kind = classify_file(filepaths[0])
-    if kind == "video":
+    tem_video = any(classify_file(fp) == "video" for fp in filepaths)
+    tem_imagem = any(classify_file(fp) == "image" for fp in filepaths)
+    # "mixed"/"video"/"image" -- só pro frontmatter `media_kind` do .md (ver
+    # IngestMeta), distinguindo carrossel misto de vídeo puro (os dois
+    # salvam doc_type/`type` "video" no banco).
+    media_kind = (
+        "mixed" if (tem_video and tem_imagem) else ("video" if tem_video else "image")
+    )
+    if tem_video and tem_imagem:
+        built = _build_mixed_carousel_document(
+            message,
+            dl,
+            filepaths,
+            transcribe=deps.transcribe,
+            describe=deps.describe,
+            read_screen=deps.read_screen,
+        )
+    elif tem_video:
         built = _build_video_document(
             message,
             dl,
@@ -431,9 +639,16 @@ def process_message(message: dict[str, Any], *, deps: ProcessDeps) -> ProcessRes
             "views": dl.get("views") or message.get("views"),
             "likes": dl.get("likes") or message.get("likes"),
             "comment_count": dl.get("comment_count") or message.get("comment_count"),
-            "duration_seconds": dl.get("duration_seconds")
+            # `built` (transcrição real, via faster_whisper) tem prioridade
+            # sobre `dl`/`message` (metadado do Instagram): é calculada do
+            # arquivo baixado de verdade, presente mesmo quando a mídia foi
+            # reaproveitada do disco sem autenticar -- o caminho onde `dl`
+            # nunca tem esse campo (ver `_transcribe_video_section`).
+            "duration_seconds": built.get("duration_seconds")
+            or dl.get("duration_seconds")
             or message.get("duration_seconds"),
             "published_at": published_at,
+            "media_kind": media_kind,
         },
     )
     if not ing.get("ok"):
@@ -451,7 +666,7 @@ def process_message(message: dict[str, Any], *, deps: ProcessDeps) -> ProcessRes
     return {
         "status": "done",
         "document_id": ing.get("document_id"),
-        "kind": kind,
+        "kind": built["doc_type"],
         "filepath": filepaths[0],
         "filepaths": result_filepaths,
     }
