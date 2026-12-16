@@ -25,8 +25,10 @@ from __future__ import annotations
 from typing import Any, cast
 
 from core.contracts import ErrResult, ImportPostOk, ImportStatusOk
+from core.settings.config import settings
 from infra import db
 from infra.queue import queue as ig_queue
+from infra.vault import vault
 
 # Placeholder de `media_type` -- nunca lido em lugar algum do pipeline
 # (`classify_file()` decide pela extensão do arquivo baixado, não por este
@@ -127,9 +129,14 @@ def import_post(
 
 
 def status(ig_pk: str) -> ImportStatusOk | ErrResult:
-    """`done` (com `document_id`/`title`/`tags`) se já processado, `pending`
-    senão -- não distingue "na fila" de "processando" de "na DLQ" (ver
-    limitação documentada no plano/spec desta feature)."""
+    """`done` (com `document_id`/`title`/`tags`/`md_path`) se já processado,
+    `pending` senão -- não distingue "na fila" de "processando" de "na DLQ"
+    (ver limitação documentada no plano/spec desta feature).
+
+    `md_path` só aparece se o arquivo existir de verdade no disco --
+    recalculado (não lido de coluna nova) via `vault.markdown_path`, com o
+    mesmo `title`/`created_at` que `write_markdown_copy` usou pra escrevê-lo
+    na hora da ingestão."""
     try:
         session = db.get_session()
         try:
@@ -139,7 +146,7 @@ def status(ig_pk: str) -> ImportStatusOk | ErrResult:
     except Exception as exc:
         return {"ok": False, "error": f"ig_import_status failed: {exc}"}
     if doc is not None:
-        return {
+        result: ImportStatusOk = {
             "ok": True,
             "ig_pk": ig_pk,
             "status": "done",
@@ -147,4 +154,14 @@ def status(ig_pk: str) -> ImportStatusOk | ErrResult:
             "title": doc.title,
             "tags": doc.tags,
         }
+        if settings.VAULT_PATH:
+            expected = vault.markdown_path(
+                settings.VAULT_PATH,
+                title=doc.title,
+                created_at=doc.created_at,
+                document_id=doc.id,
+            )
+            if expected.is_file():
+                result["md_path"] = str(expected)
+        return result
     return {"ok": True, "ig_pk": ig_pk, "status": "pending"}

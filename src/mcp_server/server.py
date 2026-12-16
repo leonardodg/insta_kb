@@ -211,10 +211,10 @@ def ig_import_status(
     ig_pk: str = Field(description="ig_pk devolvido por ig_import_post (obrigatório)"),
 ) -> ImportStatusOk | ErrResult:
     """Consulta se um post publicado por `ig_import_post` já foi processado
-    (`status='done'`, com `document_id`/`title`/`tags`) ou ainda não
-    (`status='pending'` -- pode estar na fila, sendo processado, ou ter caído
-    na DLQ por erro; nesse último caso use `ig_queue_status` pra conferir
-    `dead`)."""
+    (`status='done'`, com `document_id`/`title`/`tags` e `md_path` se o
+    .md já existir em VAULT_PATH) ou ainda não (`status='pending'` -- pode
+    estar na fila, sendo processado, ou ter caído na DLQ por erro; nesse
+    último caso use `ig_queue_status` pra conferir `dead`)."""
     return ig_import.status(ig_pk)
 
 

@@ -10,6 +10,8 @@ resolve isso depois de baixar."""
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -45,6 +47,9 @@ class FakeDoc:
         self.title = kw.get("title", "título salvo")
         self.tags = kw.get("tags", ["categoria:tecnologia"])
         self.source_url = kw.get("source_url", URL)
+        self.created_at = kw.get(
+            "created_at", datetime(2026, 10, 10, tzinfo=timezone.utc)
+        )
 
 
 class FakeSession:
@@ -257,7 +262,10 @@ def test_status_banco_indisponivel_devolve_err_result(monkeypatch: pytest.Monkey
     assert "error" in result
 
 
-def test_status_done_quando_documento_existe(monkeypatch: pytest.MonkeyPatch):
+def test_status_done_sem_md_path_quando_arquivo_nao_existe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(ig_import.settings, "VAULT_PATH", str(tmp_path))
     _patch_db(monkeypatch, existing=FakeDoc(id=7, title="x", tags=["a"]))
 
     result = ig_import.status(PK)
@@ -270,6 +278,25 @@ def test_status_done_quando_documento_existe(monkeypatch: pytest.MonkeyPatch):
         "title": "x",
         "tags": ["a"],
     }
+    assert "md_path" not in result
+
+
+def test_status_done_com_md_path_quando_arquivo_existe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(ig_import.settings, "VAULT_PATH", str(tmp_path))
+    doc = FakeDoc(id=7, title="x", tags=["a"])
+    _patch_db(monkeypatch, existing=doc)
+
+    expected = ig_import.vault.markdown_path(
+        str(tmp_path), title=doc.title, created_at=doc.created_at, document_id=doc.id
+    )
+    expected.parent.mkdir(parents=True, exist_ok=True)
+    expected.write_text("conteúdo", encoding="utf-8")
+
+    result = ig_import.status(PK)
+
+    assert result.get("md_path") == str(expected)
 
 
 def test_status_pending_quando_nao_existe(monkeypatch: pytest.MonkeyPatch):
