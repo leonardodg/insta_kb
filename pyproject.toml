@@ -5,7 +5,7 @@ description = "Local Instagram & Markdown knowledge base with semantic search an
 readme = "README.md"
 license = { text = "MIT" }
 authors = [{ name = "leonardodg", email = "leonardodg@msn.com" }]
-requires-python = ">=3.14"
+requires-python = ">=3.14,<3.15"
 dependencies = [
     "fastapi[standard]>=0.142.2",
     "pydantic>=2.13.4",
