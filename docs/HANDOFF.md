@@ -1,4 +1,4 @@
-# insta_kb — handoff, atualizado 2026-10-06
+# insta_kb — handoff, atualizado 2026-12-16
 
 Este arquivo guarda o **estado**: o que já foi migrado/implementado, o que
 está rodando, o que falta, os bugs já encontrados e corrigidos, e as decisões
@@ -10,6 +10,76 @@ Plano original desta migração (todas as fases e decisões):
 Ver também `/home/leodg/tools-local/minimax-video-factory/docs/HANDOFF.md`,
 seção "EM ANDAMENTO 2026-10-06", para o lado que ainda falta limpar no
 projeto de origem.
+
+## ✅ 2026-12-16: atualização de dependências (pip-audit 111 → 0)
+
+O hook `pip-audit` estava bloqueando qualquer commit (111 vulnerabilidades
+em 9 pacotes no lock de 2026-10-07). Atualizado com `uv lock
+--upgrade-package`:
+
+- `fastmcp` 4.0.11 → 4.2.10 (+ `fastmcp-slim`); removeu transitivos
+  `authlib`/`keyring`/`jaraco-*`/`jeepney`/`secretstorage`.
+- `pillow` 12.3.0 → 13.0.0 (exigiu `instagrapi` 3.0.20 → 3.2.26, APIs
+  usadas conferidas por import: `collections`/`collection_medias`/
+  `media_info`/`extract_media_v1`).
+- `certifi` 2026.7.22 → 2026.11.20, `dnspython` 2.8.0 → 2.9.2,
+  `filelock` 4.0.12 → 4.6.1, `joserfc` 1.7.5 → 1.8.0,
+  `opentelemetry-*` 1.45.x/0.66b1 → 1.46.x/0.67b1, `virtualenv`
+  21.14.5 → 21.18.1.
+- `requires-python` passou de `>=3.14` para `>=3.14,<3.15`: o re-lock
+  falhava porque `onnxruntime` (via `faster-whisper`) não tem wheels para
+  Python 3.15. O projeto roda 3.14.
+- **Atenção:** `uv` avisa que `av==18.1.0` foi yanked (correção em
+  18.1.1); o pin foi mantido nesta leva (18.1.1 ainda não validado com
+  `faster-whisper`).
+
+Gates após a atualização: `pip-audit` sem vulnerabilidades, `pytest`
+289 passed, `ruff`/`ruff format --check`/`pyright` limpos.
+
+## ✅ 2026-10-25: MCP com `restart: unless-stopped` no devcontainer
+
+O serviço MCP em `.devcontainer/docker-compose.yml` ganhou
+`restart: unless-stopped` — se o container cair (ex.: OOM ou reinício do
+host), sobe de novo sozinho em vez de ficar parado.
+
+## ✅ 2026-10-10: vault `.md` completo, duração real, carrossel misto, `md_path` e prioridade 20
+
+Leva de correções na ingestão/worker/import, com testes de regressão:
+
+- **Vault/Markdown** (`core/knowledge/ingest.py`, `infra/vault/vault.py`,
+  `core/knowledge/export.py`, `core/contracts.py`): o dict passado a
+  `write_markdown_copy` não levava `objectives`/`ig_pk`/`llm_model`/
+  `created_at`/`duration_seconds`/`media_kind` — todo `.md` saía com
+  "## Objetivos" vazio e frontmatter `ig_pk:`/`llm_model:` em branco.
+  Corrigido nos dois caminhos (`ingest_text` e `_save_document_with`).
+  O caminho do `.md` agora é determinístico (`vault.markdown_path`) a
+  partir de `created_at` (não `now()`), então regenerar um documento
+  antigo sobrescreve o arquivo original em vez de duplicar com a data de
+  hoje. Removido o placeholder `## Prompt de geração de vídeo`; imagem pura
+  usa `## Material de origem`, vídeo/misto usa `## Transcrição completa`;
+  frontmatter ganhou `media_kind` (distingue carrossel misto de vídeo puro,
+  ambos com `type: video`), `duration_seconds` e `created_at`.
+- **Resumo de vídeo**: prefixo de duração gerado por código
+  (`"Vídeo de 2m05s. <resumo>"` via `_formatar_duracao`), sem depender do
+  LLM acertar.
+- **Worker** (`workers/ig_worker.py`): extraído
+  `_transcribe_video_section`; carrossel misto (vídeo + imagem) agora
+  transcreve o vídeo **e** descreve as imagens (antes um descartava o
+  outro por completo); `duration_seconds` da transcrição
+  (`faster_whisper`/`info.duration`) tem prioridade sobre o metadado do
+  Instagram, que só vinha no caminho autenticado.
+- **`ig_import_status`** (`services/ig_import.py`, `mcp_server/server.py`):
+  devolve `md_path` quando o `.md` existe de fato em `VAULT_PATH`
+  (recalculado via `vault.markdown_path`, sem coluna nova no banco).
+- **Fila** (`infra/queue/queue.py`): `MAX_PRIORITY`/`IMPORT_PRIORITY`
+  subiram de 10 para 20 — com ambos em 10, depois de vários imports a fila
+  acumulou ~283 mensagens todas no nível 10 e um import novo ficava atrás
+  do backlog (FIFO no mesmo nível). Fila local `ig.saved` já recriada com
+  `x-max-priority: 20`.
+
+→ **Plano de deploy Oracle/Workers AI/Muse (2026-12-16):**
+`docs/ai-plans/2026-12-16-deploy-oracle-workers-ai-muse.md` (somente
+planejamento; Fases 0–6 ainda não executadas).
 
 ## ⚠️ 2026-10-08: auditoria minimax→insta_kb -- 2 regressões de config achadas
 
@@ -66,8 +136,10 @@ disputar GPU com o worker); `ig_import_status` consulta o progresso.
 `VAULT_PATH` ganhou default não-vazio (`output/vault`) -- vale pro sistema
 inteiro, não só esta feature. Detalhe completo: `docs/superpowers/specs/
 2026-10-08-ig-import-post-design.md` e `~/.claude/plans/
-humble-crunching-lightning.md`. **Pendente antes do deploy:** migrar a fila
-(`x-max-priority`) só quando `ig_queue_status` → `ready: 0` (ver spec).
+humble-crunching-lightning.md`. **Migração da fila (`x-max-priority`):**
+feita localmente em 2026-10-10 junto com a subida de 10→20
+(`MAX_PRIORITY`/`IMPORT_PRIORITY`); a fila local `ig.saved` já está com
+`x-max-priority: 20` e em ambiente novo a fila já nasce com 20.
 **Bugfix incluído nesta entrega:** `capa.jpg` (frame extraído por
 `guardar_capa`, `workers/screen.py`) nunca entrava em `filepaths` do
 `ProcessResult` -- `discard_media`/`IG_DELETE_AFTER_INGEST` apagavam o
