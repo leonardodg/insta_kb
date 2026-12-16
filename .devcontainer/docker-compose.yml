@@ -203,6 +203,7 @@ services:
       MCP_PORT: "8849"
       GPU_LOCK_DIR: /var/lib/gpu-lock
     command: /opt/venv/bin/python -m mcp_server.server
+    restart: unless-stopped
     ports:
       - "127.0.0.1:${MCP_PORT:-8849}:8849"
     depends_on:

@@ -42,8 +42,20 @@ MAX_ATTEMPTS = settings.IG_MAX_ATTEMPTS
 # a faixa completa (até 255). IMPORT_PRIORITY é o nível usado só por
 # `services.ig_import.import_post` pra furar a fila; publicações normais
 # (`ig_sync_saved`) ficam no default 0.
-MAX_PRIORITY = 10
-IMPORT_PRIORITY = 10
+#
+# Subiu de 10 para 20 em 2026-10-10: com IMPORT_PRIORITY == MAX_PRIORITY, uma
+# chamada "ao vivo" de import_post só furava publicações em 0 -- mas depois
+# de várias chamadas de import_post ao longo do tempo (cada uma prioridade
+# 10, sem nenhuma acima), a fila acumulou ~283 mensagens TODAS em 10, e
+# dentro do mesmo nível a ordem é FIFO: uma chamada nova ficava atrás de
+# todo o backlog antigo, não "furando" nada -- o próprio comportamento que
+# ig_import_post promete evitar. Com o teto maior, cada chamada nova de
+# import_post sai acima de qualquer coisa já publicada nos níveis antigos
+# (até 10), furando o backlog de verdade. Mudar MAX_PRIORITY exige recriar a
+# fila (x-max-priority é imutável em fila existente) -- ver
+# docs/HANDOFF.md, migração de 2026-10-10 (dreno + republish do conteúdo).
+MAX_PRIORITY = 20
+IMPORT_PRIORITY = 20
 
 REQUIRED_KEYS = {
     "ig_pk",
