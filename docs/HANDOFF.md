@@ -11,6 +11,41 @@ Ver também `/home/leodg/tools-local/minimax-video-factory/docs/HANDOFF.md`,
 seção "EM ANDAMENTO 2026-10-06", para o lado que ainda falta limpar no
 projeto de origem.
 
+## 🔄 2026-12-16: v1 na Oracle — fase 1A (código) pronta, branch `feat/v1-busca-publica`
+
+Plano: `docs/ai-plans/2026-12-16-deploy-oracle-workers-ai-muse.md`.
+Ordem: T0 → **1A** → 2A → 3 → 4 → 5A → IG-gate → 1B → 5B → 6.
+
+- **T0 feita:** o dump do banco local foi restaurado em banco temporário e
+  as contagens bateram com a origem (3998 documentos, 16207 chunks, 16207
+  embeddings). Achado: 1271 embeddings rotulados `fake-embed-test-v2`. A
+  causa era o `reindex` gravar o modelo passado como rótulo e calcular o
+  vetor com o modelo padrão. Corrigido em `core.knowledge.query.reindex`,
+  com teste de regressão.
+- **1A.1 a 1A.5:** settings do perfil público e do Workers AI;
+  `faster-whisper`/`av` movidos para o extra `local-gpu`; cliente
+  `infra/llm/workers_ai.py`; busca que cai para FTS se o embedder falhar
+  (`mode`) e filtra vetores por modelo; `scripts/reembed.py` (dry-run por
+  padrão, retomável); `src/mcp_server/public.py` (2 tools read-only, Bearer
+  por hash, limite por token, erros genéricos).
+- **1A.6 a 1A.9:** `Dockerfile.cloud` com contexto em allowlist
+  (`Dockerfile.cloud.dockerignore`); `.github/scripts/container_smoke.sh`;
+  `release.yml` (ARM64 nativo, smoke, limite de 800 MB, Trivy, SBOM,
+  publicação só na `main`); `ci.yml` com actions fixadas por SHA,
+  `persist-credentials: false`, scan de segredos e zizmor; `dependabot.yml`
+  com cooldown; `deploy/oracle/` (compose, SQL de roles, Nginx em duas
+  etapas, RUNBOOK); `scripts/mcp_public_check.py`.
+- **CI da `main` estava vermelho desde `c32f5a2`:** um bandit B608 antigo em
+  `scripts/snapshot_classificacao.py` falhava o job, e com isso pip-audit e
+  pytest não rodavam no GitHub. Corrigido trocando o SQL montado com
+  f-string por `select()` do ORM.
+- **Armadilha de config:** `DATABASE_URL` é montado na definição da classe
+  `Settings`, então `POSTGRES_*` no ambiente **não** alteram a URL. Na VPS,
+  o `app.env` traz o `DATABASE_URL` completo.
+- **Pendências:** `av==18.1.0` foi yanked (corrupção de memória; a correção
+  está na 18.1.1); a DLQ real ainda precisa ser medida; o smoke real do
+  bge-m3 depende do token de produção, que o Leonardo grava na VPS na 2A.
+
 ## ✅ 2026-12-16: atualização de dependências (pip-audit 111 → 0)
 
 O hook `pip-audit` estava bloqueando qualquer commit (111 vulnerabilidades
