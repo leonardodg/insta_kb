@@ -24,6 +24,7 @@ class FakeChannel:
         self.published: list[dict[str, Any]] = []
         self._queue_counts: dict[str, tuple[int, int]] = {}
         self.declared_arguments: dict[str, dict[str, Any] | None] = {}
+        self.declared_durable: dict[str, bool] = {}
 
     def basic_publish(
         self, *, exchange: str, routing_key: str, body: bytes, properties: Any
@@ -51,6 +52,7 @@ class FakeChannel:
         arguments: dict[str, Any] | None = None,
     ) -> SimpleNamespace:
         self.declared_arguments[queue] = arguments
+        self.declared_durable[queue] = durable
         message_count, consumer_count = self._queue_counts.get(queue, (0, 0))
         method = SimpleNamespace(
             message_count=message_count, consumer_count=consumer_count
@@ -121,6 +123,22 @@ def test_declare_sets_max_priority_on_work_queue():
     args = ch.declared_arguments[queue.QUEUE]
     assert args is not None
     assert args["x-max-priority"] == queue.MAX_PRIORITY
+
+
+def test_declare_all_queues_durable():
+    # RabbitMQ 4 recusa fila transitória não exclusiva
+    # (`transient_nonexcl_queues`): a conexão cai com 541.
+    ch = FakeChannel()
+    queue.declare(ch)
+    assert set(ch.declared_durable) == {queue.QUEUE, queue.DLQ, queue.CONTROL_QUEUE}
+    assert all(ch.declared_durable.values())
+
+
+def test_control_queue_name_differs_from_legacy_transient():
+    # O nome antigo existe como fila transitória em brokers já em uso;
+    # redeclará-la como durável daria PRECONDITION_FAILED.
+    assert queue.CONTROL_QUEUE != "ig.worker.command"
+    assert queue.CONTROL_QUEUE.startswith("ig.")
 
 
 def test_publish_default_priority_is_zero():

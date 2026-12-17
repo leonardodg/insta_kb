@@ -361,7 +361,7 @@ fila (RabbitMQ) + worker dedicado (`ig-worker`) + banco real
 - **Postgres + pgvector** (`insta-kb-postgres`, porta externa 5433) —
   documentos, chunks, embeddings.
 - **RabbitMQ** (`insta-kb-rabbitmq`, porta AMQP 5673, management 15673) —
-  fila `ig.saved` (trabalho) + `ig.saved.dead` (DLQ) + `ig.worker.command`
+  fila `ig.saved` (trabalho) + `ig.saved.dead` (DLQ) + `ig.worker.control` (antes `ig.worker.command`, transitória)
   (start/stop do worker).
 - **Ollama** (host, fora deste repo) — LLM (`lfm2:24b`) para
   resumo/tutorial/RAG, visão (`qwen2.5vl:7b`) para descrever vídeo.
