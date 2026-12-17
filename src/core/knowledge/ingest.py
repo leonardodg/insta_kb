@@ -101,7 +101,60 @@ TAGS_CANDIDATAS = [
 ]
 
 
+MAX_TAGS_LLM = 6
+_SEM_CLASSIFICACAO: dict[str, Any] = {"categoria": None, "tipo": None, "tags": []}
+
+
+def build_classify_prompt(texto: str) -> str:
+    """Classificação por LLM (CLASSIFIER_PROVIDER=llm, worker na nuvem):
+    o MESMO vocabulário fechado do systemone, num JSON só."""
+    return (
+        "Classifique o conteúdo abaixo usando SOMENTE os valores listados.\n"
+        f"categoria: uma de {', '.join(CATEGORIA_CANDIDATAS)}\n"
+        f"tipo: um de {', '.join(TIPO_CANDIDATAS)}\n"
+        f"tags: até {MAX_TAGS_LLM} de {', '.join(TAGS_CANDIDATAS)} "
+        "(só as que valem claramente; pode ser lista vazia)\n"
+        'Responda apenas JSON: {"categoria": "...", "tipo": "...", "tags": ["..."]}\n'
+        "<conteudo>\n"
+        f"{texto[:ESTADO_MAX_CHARS]}\n"
+        "</conteudo>"
+    )
+
+
+def _classificar_llm(texto: str) -> dict[str, Any]:
+    """Nunca levanta: falha do LLM vira "sem classificação" (mesmo contrato
+    do caminho systemone). Valores fora do vocabulário são descartados."""
+    try:
+        resposta = llm.generate_json(build_classify_prompt(texto))
+    except Exception as exc:
+        logger.warning("classificação via LLM falhou: %s", type(exc).__name__)
+        return dict(_SEM_CLASSIFICACAO)
+    tags_raw: Any = resposta.get("tags")
+    tags_lista = cast(list[Any], tags_raw) if isinstance(tags_raw, list) else []
+    permitidas = {t.casefold(): t for t in TAGS_CANDIDATAS}
+    tags = list(
+        dict.fromkeys(
+            permitidas[str(t).strip().casefold()]
+            for t in tags_lista
+            if str(t).strip().casefold() in permitidas
+        )
+    )[:MAX_TAGS_LLM]
+    return {
+        "categoria": llm.coerce_categoria(
+            resposta.get("categoria"), CATEGORIA_CANDIDATAS
+        ),
+        "tipo": llm.coerce_categoria(resposta.get("tipo"), TIPO_CANDIDATAS),
+        "tags": tags,
+    }
+
+
 def _classificar(texto: str) -> dict[str, Any]:
+    if settings.CLASSIFIER_PROVIDER == "llm":
+        return _classificar_llm(texto)
+    return _classificar_systemone(texto)
+
+
+def _classificar_systemone(texto: str) -> dict[str, Any]:
     """Decide categoria/tipo/tags via systemone (modelo de decisão dedicado,
     não o `lfm2:24b` generativo) -- uma única chamada `/v1/systemone`.
 

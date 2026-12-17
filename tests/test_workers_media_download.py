@@ -59,6 +59,7 @@ def _info(**overrides: Any) -> SimpleNamespace:
 
 def _patch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, info: SimpleNamespace):
     monkeypatch.setattr(media_download, "IG_DOWNLOADS_DIR", tmp_path)
+    monkeypatch.setattr(media_download.settings, "IG_SESSIONID", "sessao-ficticia")
     monkeypatch.setattr(media_download.ig_sync, "make_client", lambda: FakeClient(info))
 
 
@@ -120,3 +121,29 @@ def test_default_download_engagement_fields_absent_without_media_info(
     assert dl["ok"] is True
     assert "likes" not in dl
     assert "views" not in dl
+
+
+def test_sem_sessao_nao_constroi_cliente_do_instagram(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    """Worker na nuvem sem IG_SESSIONID: nenhuma chamada via instagrapi."""
+    monkeypatch.setattr(media_download, "IG_DOWNLOADS_DIR", tmp_path)
+    monkeypatch.setattr(media_download.settings, "IG_SESSIONID", "")
+
+    def _never() -> Any:
+        raise AssertionError("make_client chamado sem sessão")
+
+    monkeypatch.setattr(media_download.ig_sync, "make_client", _never)
+
+    class FakeDownloader:
+        def __init__(self, output_dir: Path, browser: str) -> None:
+            pass
+
+        def download(self, url: str) -> dict[str, Any]:
+            return {"ok": False, "error": "sem rede no teste"}
+
+    monkeypatch.setattr(
+        "infra.downloader.VideoDownloader", FakeDownloader, raising=False
+    )
+    dl = media_download.default_download({"ig_pk": PK, "url": "https://x/p/abc/"})
+    assert dl["ok"] is False

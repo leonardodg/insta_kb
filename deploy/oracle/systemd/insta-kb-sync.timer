@@ -1,0 +1,12 @@
+# 1x por dia, com atraso aleatório (não bate no Instagram sempre no mesmo
+# minuto). Persistent: se a VPS estava desligada, roda uma vez ao voltar.
+[Unit]
+Description=insta_kb: sync incremental diário dos salvos
+
+[Timer]
+OnCalendar=*-*-* 09:00:00 UTC
+RandomizedDelaySec=45min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

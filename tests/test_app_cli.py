@@ -162,3 +162,161 @@ def test_reembed_auth_fecha_sessao(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_comando_obrigatorio() -> None:
     with pytest.raises(SystemExit):
         cli.main([], cfg=_cfg())
+
+
+# ---------------------------------------------------------------- v2
+
+
+def test_usage_soma_e_mostra_o_budget() -> None:
+    from datetime import UTC, datetime  # noqa: PLC0415
+
+    seen: list[datetime] = []
+
+    def rows(since: datetime) -> list[tuple[str, str, int, float]]:
+        seen.append(since)
+        return [("llm", "@cf/a", 3, 100.0), ("asr", "@cf/w", 1, 46.63)]
+
+    lines: list[str] = []
+    now = datetime(2026, 12, 17, 12, tzinfo=UTC)
+    code = cli.cmd_usage(_cfg(), rows_since=rows, now=now, out=lines.append)
+    assert code == cli.EXIT_OK
+    assert seen == [datetime(2026, 12, 17, tzinfo=UTC)]
+    assert "total 146.6 / budget 9000" in lines[-1]
+
+
+class _FakeIG:
+    def collections(self) -> list[Any]:
+        from types import SimpleNamespace  # noqa: PLC0415
+
+        return [SimpleNamespace(id="ALL", name="", type="ALL_MEDIA_AUTO_COLLECTION")]
+
+    def collection_medias_v1_chunk(self, pk: str, max_id: str = "") -> Any:
+        from types import SimpleNamespace  # noqa: PLC0415
+
+        medias = [
+            SimpleNamespace(pk=p, media_type=1, code="c", caption_text="", user=None)
+            for p in (3, 2, 1)
+        ]
+        return medias, ""
+
+
+def _sync_deps(published: list[str]) -> cli.SyncDeps:
+    def opener() -> cli.Publisher:
+        def pub(msg: dict[str, Any]) -> None:
+            published.append(msg["ig_pk"])
+
+        return pub, lambda: None
+
+    return cli.SyncDeps(
+        make_client=_FakeIG, existing_pks=lambda: {"1"}, open_publisher=opener
+    )
+
+
+def test_sync_saved_dry_run_nao_publica() -> None:
+    published: list[str] = []
+    lines: list[str] = []
+    code = cli.cmd_sync_saved(
+        _cfg(), apply=False, deps=_sync_deps(published), out=lines.append
+    )
+    assert code == cli.EXIT_OK
+    assert published == []
+    assert lines[-1] == "2 a publicar (dry-run)"
+
+
+def test_sync_saved_apply_publica_so_os_novos() -> None:
+    published: list[str] = []
+    code = cli.cmd_sync_saved(
+        _cfg(), apply=True, deps=_sync_deps(published), out=lambda _l: None
+    )
+    assert code == cli.EXIT_OK
+    assert published == ["3", "2"]
+
+
+def test_parser_tem_os_comandos_v2() -> None:
+    parser = cli.build_parser()
+    assert parser.parse_args(["sync-saved"]).apply is False
+    assert parser.parse_args(["sync-saved", "--apply"]).apply is True
+    assert parser.parse_args(["usage"]).command == "usage"
+
+
+def _wai_cfg(**overrides: Any) -> Settings:
+    base: dict[str, Any] = {
+        "LLM_PROVIDER": "workers_ai",
+        "LLM_MODEL": "@cf/fake/principal",
+        "LLM_FALLBACK_MODEL": "@cf/fake/fallback",
+        "VISION_PROVIDER": "workers_ai",
+        "VISION_MODEL": "@cf/fake/visao",
+        "TRANSCRIBER_PROVIDER": "workers_ai",
+        "WHISPER_REMOTE_MODEL": "@cf/fake/whisper",
+    }
+    base.update(overrides)
+    return _cfg(**base)
+
+
+def _smoke_deps(
+    seen: list[str], *, fail: str | None = None, audio: bytes | None = b"mp3"
+) -> cli.ModelsSmokeDeps:
+    def chat(req: workers_ai.ChatRequest) -> workers_ai.ChatResult:
+        seen.append(f"{req.kind}:{req.model}:{req.thinking}")
+        if req.model == fail:
+            raise workers_ai.WorkersAIError("HTTP 400")
+        return workers_ai.ChatResult("OK", req.model, 5, 1)
+
+    def transcribe(
+        chunk: workers_ai.AudioChunk, model: str, language: str
+    ) -> dict[str, Any]:
+        seen.append(f"asr:{model}:{language}")
+        return {"text": ""}
+
+    return cli.ModelsSmokeDeps(
+        chat=chat,
+        transcribe=transcribe,
+        make_audio=lambda: audio,
+        make_image_b64=lambda: "iVBORw0KGgo=",
+    )
+
+
+def test_models_smoke_chama_cada_modelo_uma_vez() -> None:
+    seen: list[str] = []
+    lines: list[str] = []
+    code = cli.cmd_models_smoke(_wai_cfg(), deps=_smoke_deps(seen), out=lines.append)
+    assert code == cli.EXIT_OK
+    assert seen == [
+        "llm:@cf/fake/principal:False",
+        "llm:@cf/fake/fallback:False",
+        "vision:@cf/fake/visao:False",
+        "asr:@cf/fake/whisper:pt",
+    ]
+    assert all(line.startswith("OK ") for line in lines)
+    assert all(SECRET not in line for line in lines)
+
+
+def test_models_smoke_falha_de_um_modelo_da_exit_api_e_segue() -> None:
+    seen: list[str] = []
+    lines: list[str] = []
+    code = cli.cmd_models_smoke(
+        _wai_cfg(), deps=_smoke_deps(seen, fail="@cf/fake/fallback"), out=lines.append
+    )
+    assert code == cli.EXIT_API
+    assert any(line.startswith("ERRO fallback") for line in lines)
+    assert len(seen) == len(lines)  # continuou testando os outros
+
+
+def test_models_smoke_sem_ffmpeg() -> None:
+    lines: list[str] = []
+    code = cli.cmd_models_smoke(
+        _wai_cfg(), deps=_smoke_deps([], audio=None), out=lines.append
+    )
+    assert code == cli.EXIT_CONFIG
+    assert "ffmpeg" in lines[-1]
+
+
+def test_models_smoke_config_faltando_nao_chama_nada() -> None:
+    seen: list[str] = []
+    lines: list[str] = []
+    code = cli.cmd_models_smoke(
+        _wai_cfg(LLM_FALLBACK_MODEL=""), deps=_smoke_deps(seen), out=lines.append
+    )
+    assert code == cli.EXIT_CONFIG
+    assert seen == []
+    assert "LLM_FALLBACK_MODEL" in lines[0]

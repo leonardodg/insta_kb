@@ -196,3 +196,61 @@ flowchart LR
 - **Deploy.** Os modelos ficam em `deploy/oracle/` (compose, SQL, Nginx em
   etapas) e o passo a passo, com rollback, em `deploy/oracle/RUNBOOK.md`.
   Todo comando na VPS é manual.
+
+## Deploy v2: worker de processamento na Oracle
+
+A v2 leva o processamento para a nuvem **sem GPU**: o worker chama o Workers
+AI para LLM, visão e Whisper. A v2 só é implantada depois que a v1 é validada.
+O que autentica no Instagram depende do IG-gate (arquivo `ig.env` na VPS).
+
+```mermaid
+flowchart LR
+  timer["systemd timer 1x/dia<br/>(só após IG-gate)"] --> sync["sync (one-off)<br/>python -m app sync-saved --apply"]
+  sync -- "sessão (ig.env)" --> ig["Instagram"]
+  sync -- "só ig_pk novos" --> mq[("RabbitMQ<br/>vhost /insta_kb")]
+  mq --> wk["insta-kb-worker<br/>ffmpeg + Workers AI"]
+  wk -- "LLM principal → fallback<br/>visão · Whisper · bge-m3" --> wai["Workers AI"]
+  wk -- "role insta_kb_rw<br/>documentos + ledger ai_usage" --> pg[("Postgres<br/>insta_kb")]
+  wk -. "budget esgotado / quota:<br/>nack(requeue) + pausa até 00:00 UTC" .-> mq
+```
+
+- **Modelos são configuração.** `LLM_MODEL` (principal), `LLM_FALLBACK_MODEL`,
+  `VISION_MODEL` e `WHISPER_REMOTE_MODEL` vêm do `worker.env`; o código não
+  fixa ID nenhum. `LLM_THINKING`/`LLM_FALLBACK_THINKING` (padrão `false`)
+  viram `chat_template_kwargs.enable_thinking`, e blocos `<think>` são
+  removidos da resposta.
+- **Fallback e rajada.** O cliente tenta o principal e, se ele falhar (erro
+  da API ou JSON inválido), tenta o fallback. Erro de credencial ou de quota
+  **não** troca de modelo, porque ambos são da mesma conta. Com a fila em
+  `LLM_BURST_QUEUE_THRESHOLD` ou mais mensagens, o fallback vira o primeiro.
+  O modelo que de fato respondeu fica gravado no documento.
+- **Ledger e budget.** Cada chamada paga emite um `UsageEvent` (tipo, modelo,
+  tokens, segundos de áudio, neurons **estimados** pelas tarifas de
+  `WORKERS_AI_NEURON_RATES`). O worker grava o evento na tabela `ai_usage`,
+  junto com o `ig_pk` em processamento. Antes de cada mensagem, o worker
+  soma o gasto desde 00:00 UTC. Se o gasto passou de
+  `WORKERS_AI_DAILY_NEURON_BUDGET`, ou se a Cloudflare respondeu quota
+  esgotada no meio do processamento, a entrega volta para a fila com
+  `nack(requeue)`, sem contar tentativa e **sem DLQ**. O consumo pausa
+  (`basic_cancel`) até o reset e é retomado por `call_later`. Um
+  `stop`/`start` manual cancela a retomada agendada.
+- **Whisper remoto.** `infra/transcriber/remote.py`: o `ffprobe` lê faixa de
+  áudio e duração, e o `ffmpeg` corta o áudio em pedaços de
+  `WHISPER_CHUNK_SECONDS` (mp3 mono 16 kHz, 32 kbps). Cada pedaço vai em
+  base64, e os tempos dos segmentos são deslocados para o tempo absoluto.
+  A saída tem o mesmo formato do faster-whisper local.
+- **Classificação.** Com `CLASSIFIER_PROVIDER=llm`, o mesmo vocabulário
+  fechado do systemone vai num prompt JSON. Valores fora da lista são
+  descartados ou viram `outros`, e uma falha vira "sem classificação".
+- **Sync incremental.** `ig_sync.sync_saved_incremental` lê cada coleção do
+  mais novo para o mais antigo e **para** depois de `IG_SYNC_STOP_AFTER_KNOWN`
+  `ig_pk` já conhecidos seguidos, ou no teto de `IG_SYNC_MAX_PAGES`. Um post
+  publicado na mesma rodada por outra coleção não conta para a parada.
+  Erro de requisição (429, sessão) para a rodada inteira.
+- **Sem sessão, sem Instagram autenticado.** Sem `IG_SESSIONID`,
+  `default_download` nem constrói o cliente instagrapi. O `ig.env` é
+  opcional para o worker e obrigatório para o `sync`.
+- **Imagem.** `Dockerfile.cloud --target worker` usa a mesma base do MCP,
+  mais `ffmpeg`/`ffprobe` **estáticos** (o pacote do Debian traria LLVM,
+  mesa e z3). `/data` é um volume com dono `app`. Sem configuração, o worker
+  sai com código 2 (fail-closed) antes de tocar fila ou banco.

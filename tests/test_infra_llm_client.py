@@ -202,7 +202,7 @@ def test_chat_unknown_provider_raises():
 def test_providers_registry_is_the_single_dispatch_point():
     assert hasattr(client, "PROVIDERS")
     registry: dict[str, Any] = client.PROVIDERS
-    assert set(registry) == {"ollama", "openai-compatible"}
+    assert set(registry) == {"ollama", "openai-compatible", "workers_ai"}
 
 
 def test_registering_a_provider_reaches_both_dispatch_points(

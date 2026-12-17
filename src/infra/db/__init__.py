@@ -1,5 +1,5 @@
 from infra.db import models, repository
-from infra.db.models import Base, Chunk, Document, Embedding
+from infra.db.models import AiUsage, Base, Chunk, Document, Embedding
 from infra.db.repository import (
     chunk_text,
     chunks_missing_embedding,
@@ -13,15 +13,19 @@ from infra.db.repository import (
     ig_stats,
     list_documents,
     list_ig_pks,
+    neurons_spent_since,
+    record_ai_usage,
     reindex_all,
     replace_chunk_embeddings,
     save_document,
     search_documents,
     search_documents_mode,
     strip_timestamps,
+    usage_by_model_since,
 )
 
 __all__ = [
+    "AiUsage",
     "Base",
     "Chunk",
     "Document",
@@ -39,6 +43,8 @@ __all__ = [
     "list_documents",
     "list_ig_pks",
     "models",
+    "neurons_spent_since",
+    "record_ai_usage",
     "reindex_all",
     "replace_chunk_embeddings",
     "repository",
@@ -46,4 +52,5 @@ __all__ = [
     "search_documents",
     "search_documents_mode",
     "strip_timestamps",
+    "usage_by_model_since",
 ]

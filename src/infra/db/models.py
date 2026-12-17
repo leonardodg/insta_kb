@@ -112,3 +112,25 @@ class Embedding(Base):
     vector: Mapped[Any] = mapped_column(Vector(EMBEDDING_DIM))
 
     chunk: Mapped[Chunk] = relationship(back_populates="embedding")
+
+
+class AiUsage(Base):
+    """Ledger de consumo do Workers AI (v2): uma linha por chamada paga.
+
+    Sem texto, sem token, sem vetor -- só modelo, tipo, contagens e neurons
+    ESTIMADOS (tokens x tarifa configurada). O budget diário soma `neurons`
+    desde 00:00 UTC (quando a quota da Cloudflare zera)."""
+
+    __tablename__ = "ai_usage"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
+    kind: Mapped[str] = mapped_column(String(20))
+    model: Mapped[str] = mapped_column(String(100))
+    neurons: Mapped[float] = mapped_column(Float)
+    input_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    output_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    audio_seconds: Mapped[float] = mapped_column(Float, default=0.0)
+    ig_pk: Mapped[str | None] = mapped_column(String(64), nullable=True)

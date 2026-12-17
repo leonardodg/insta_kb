@@ -1,10 +1,13 @@
 # syntax=docker/dockerfile:1
 #
-# Imagem slim do insta_kb para a Oracle (ARM64): só o MCP público de busca
-# (fase 1A). Sem faster-whisper/av/CUDA (extra `local-gpu` não instalado),
-# sem Ollama, sem dados do projeto, sem segredos. Construída e publicada SÓ
-# pelo GitHub Actions (release.yml); a VPS apenas faz `docker compose pull`
-# manual. Contexto restrito por Dockerfile.cloud.dockerignore (allowlist).
+# Imagens slim do insta_kb para a Oracle (ARM64), dois alvos:
+#   - (padrão, último estágio) MCP público de busca (fase 1A);
+#   - `--target worker`: worker de processamento na nuvem (v2) -- Workers AI
+#     para LLM/visão/Whisper, + ffmpeg para cortar áudio e extrair quadros.
+# Sem faster-whisper/av/CUDA (extra `local-gpu` não instalado), sem Ollama,
+# sem dados do projeto, sem segredos. Construídas e publicadas SÓ pelo GitHub
+# Actions (release.yml); a VPS apenas faz `docker compose pull` manual.
+# Contexto restrito por Dockerfile.cloud.dockerignore (allowlist).
 #
 # Bases fixadas por digest (Dependabot atualiza). Python 3.14.11, Debian 13
 # (trixie): a bookworm tinha CVEs HIGH já corrigidos em util-linux/PAM/shadow.
@@ -13,6 +16,11 @@ ARG PYTHON_IMAGE=python:3.14-slim-trixie@sha256:03d49e06b761277805c529646a538515
 
 # ---------------------------------------------------------------- builder
 FROM ghcr.io/astral-sh/uv:0.13.17@sha256:8378047194bd6f361220fb1a9af9cebb3f348ae967f2c7d5997d47fc3dd64fe9 AS uv
+# ffmpeg/ffprobe ESTÁTICOS (só para o alvo worker). O ffmpeg do Debian puxa
+# LLVM/mesa/z3/flite (~600 MB) por filtros que o worker não usa; o estático
+# tem ~100 MB. Build público e reproduzível (github.com/wader/static-ffmpeg),
+# fixado por digest do índice multi-arch (amd64 + arm64).
+FROM mwader/static-ffmpeg:7.1.1@sha256:11a44711684c0b9f754c047dcd64235b8b52deab251bd0e0a86f22faa160749c AS ffmpeg
 FROM ${PYTHON_IMAGE} AS builder
 
 COPY --from=uv /uv /bin/uv
@@ -29,8 +37,8 @@ COPY pyproject.toml uv.lock ./
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-install-project
 
-# ---------------------------------------------------------------- runtime
-FROM ${PYTHON_IMAGE} AS runtime
+# ---------------------------------------------------------------- base
+FROM ${PYTHON_IMAGE} AS base
 
 # Usuário fixo sem shell nem home. pip/ensurepip saem do runtime: a app não
 # instala nada em execução, e o pip embute um pkg_resources do setuptools
@@ -51,13 +59,46 @@ COPY --chown=root:root src ./src
 COPY --chown=root:root migrations ./migrations
 COPY --chown=root:root alembic.ini ./
 
-# MCP_PROFILE=public por padrão: a imagem nunca sobe o perfil "full" (sem
-# auth) por engano. Sem hash configurado, o processo sai com erro.
 ENV PATH=/opt/venv/bin:$PATH \
     PYTHONPATH=/app/src \
     PYTHONUNBUFFERED=1 \
-    PYTHONDONTWRITEBYTECODE=1 \
-    MCP_PROFILE=public \
+    PYTHONDONTWRITEBYTECODE=1
+
+# ---------------------------------------------------------------- worker (v2)
+FROM base AS worker
+
+# ffmpeg/ffprobe: corte do áudio para o Whisper remoto e quadros para a
+# leitura de tela. Só no worker -- a imagem do MCP continua sem.
+COPY --from=ffmpeg --chown=root:root --chmod=0755 /ffmpeg /ffprobe /usr/local/bin/
+# /data é o volume do worker: criado aqui com dono `app` para o volume
+# nomeado herdar a permissão (senão nasce root e o worker não grava).
+RUN install -d -o app -g app -m 750 /data /data/media /data/state
+VOLUME ["/data"]
+
+# Providers da nuvem por padrão: sem modelo/conta configurados o worker SAI
+# com erro na partida (fail-closed) em vez de tentar um Ollama que não
+# existe. Mídia e estado só em /data (volume); o resto do FS é read-only.
+ENV LLM_PROVIDER=workers_ai \
+    LLM_MODEL= \
+    VISION_PROVIDER=workers_ai \
+    TRANSCRIBER_PROVIDER=workers_ai \
+    EMBEDDING_PROVIDER=workers_ai \
+    CLASSIFIER_PROVIDER=llm \
+    VAULT_PATH= \
+    IG_DOWNLOADS_DIR=/data/media \
+    IG_STATE_FILE=/data/state/state.json \
+    IG_DESCARTADOS_FILE=/data/state/ig-descartados.jsonl \
+    IG_DELETE_AFTER_INGEST=true
+
+USER app
+CMD ["python", "-m", "workers.ig_worker"]
+
+# ---------------------------------------------------------------- mcp (padrão)
+FROM base AS runtime
+
+# MCP_PROFILE=public por padrão: a imagem nunca sobe o perfil "full" (sem
+# auth) por engano. Sem hash configurado, o processo sai com erro.
+ENV MCP_PROFILE=public \
     MCP_HOST=0.0.0.0 \
     MCP_PORT=8849
 

@@ -135,7 +135,9 @@ def default_download(message: dict[str, Any]) -> dict[str, Any]:
                 "filepaths": cached,
                 "reused": True,
             }
-    if pk:
+    # Sem sessão não há o que autenticar: nem constrói o cliente (o login
+    # com sessão vazia ainda faria uma requisição inútil ao Instagram).
+    if pk and settings.IG_SESSIONID:
         try:
             dest = post_media_dir(pk)
             dest.mkdir(parents=True, exist_ok=True)

@@ -1,4 +1,4 @@
-# insta_kb — handoff, atualizado 2026-12-16
+# insta_kb — handoff, atualizado 2026-12-17
 
 Este arquivo guarda o **estado**: o que já foi migrado/implementado, o que
 está rodando, o que falta, os bugs já encontrados e corrigidos, e as decisões
@@ -10,6 +10,28 @@ Plano original desta migração (todas as fases e decisões):
 Ver também `/home/leodg/tools-local/minimax-video-factory/docs/HANDOFF.md`,
 seção "EM ANDAMENTO 2026-10-06", para o lado que ainda falta limpar no
 projeto de origem.
+
+## 🔄 2026-12-17: v2 (fase 1B) — worker na nuvem, branch `feat/v2-worker-cloud`
+
+Criada a partir da v1. Não há merge nem deploy: a v2 espera o Leonardo
+validar a v1 na VPS. O resumo está no plano (seção 4B), a arquitetura em
+`ARQUITETURA.md` ("Deploy v2") e os comandos no RUNBOOK (seção v2).
+
+- **Pontos de atenção:**
+  - Os IDs dos modelos e as tarifas são preenchidos no `worker.env` a
+    partir do catálogo da conta (RUNBOOK v2.1).
+  - Os neurons do ledger são **estimativa**: compare com o painel da
+    Cloudflare.
+  - O RabbitMQ precisa de permissão de escrita em `amq.default`, porque o
+    código publica pela exchange padrão.
+  - O `/data` do worker é criado na imagem com dono `app` (sem isso, o
+    volume nomeado nasceria root).
+- **Correção de comportamento:** sem `IG_SESSIONID`, `default_download` não
+  constrói mais o cliente instagrapi. Antes ele chamava `login("")` e
+  fazia uma requisição inútil ao Instagram.
+- **Não validado localmente:** a execução real do SQL das roles num
+  Postgres descartável, porque o container de teste não foi autorizado. O
+  SQL da migration foi conferido offline (`alembic upgrade --sql`).
 
 ## 🔄 2026-12-16: v1 na Oracle — fase 1A (código) pronta, branch `feat/v1-busca-publica`
 

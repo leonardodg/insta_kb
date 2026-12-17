@@ -108,6 +108,51 @@ class Settings(BaseSettings):
     WORKERS_AI_BASE_URL: str = "https://api.cloudflare.com/client/v4"
     WORKERS_AI_EMBED_TIMEOUT: float = 15.0
     WORKERS_AI_MAX_RETRIES: int = 2
+    # Chat/visão/Whisper demoram mais que um embedding.
+    WORKERS_AI_CHAT_TIMEOUT: float = 120.0
+
+    # -- v2: worker na nuvem (LLM_PROVIDER/VISION_PROVIDER/... = workers_ai) --
+    # IDs dos modelos são SEMPRE configuração (env), nunca constante: vazio +
+    # provider workers_ai = o worker não sobe (worker_config_errors).
+    # LLM_MODEL (acima) é o principal; o fallback entra quando o principal
+    # falha (erro/JSON inválido) e vira o primeiro da fila em rajada.
+    LLM_FALLBACK_MODEL: str = ""
+    # Raciocínio ("thinking") gasta tokens de SAÍDA, a parte cara. Desligado
+    # por padrão nos dois; o fallback (Gemma) é decisão fechada: desligado.
+    LLM_THINKING: bool = False
+    LLM_FALLBACK_THINKING: bool = False
+    # Rajada: com >= N mensagens na fila, o fallback (mais barato) vira o
+    # primeiro modelo tentado. 0 desliga.
+    LLM_BURST_QUEUE_THRESHOLD: int = 0
+    LLM_MAX_OUTPUT_TOKENS: int = 3072
+    # "ollama" (local, OLLAMA_VISION_MODEL) ou "workers_ai" (VISION_MODEL).
+    VISION_PROVIDER: str = "ollama"
+    VISION_MODEL: str = ""
+    # "local" (faster-whisper na GPU) ou "workers_ai" (WHISPER_REMOTE_MODEL).
+    TRANSCRIBER_PROVIDER: str = "local"
+    WHISPER_REMOTE_MODEL: str = ""
+    WHISPER_LANGUAGE: str = "pt"
+    # Áudio é cortado em pedaços deste tamanho antes de ir ao Whisper remoto
+    # (mp3 mono 16 kHz 32 kbps: 600 s ~ 2,4 MB por requisição).
+    WHISPER_CHUNK_SECONDS: int = 600
+    # "systemone" (Ollama local) ou "llm" (o mesmo LLM_PROVIDER, vocabulário
+    # fechado num JSON).
+    CLASSIFIER_PROVIDER: str = "systemone"
+
+    # -- v2: ledger e budget de neurons (infra/llm/usage, workers.budget) --
+    # Cota gratuita: 10.000 neurons/dia, zera 00:00 UTC. O budget deixa
+    # margem para a busca do MCP e para erro de estimativa.
+    WORKERS_AI_DAILY_NEURON_BUDGET: float = 9000.0
+    # "modelo=entrada:saída;..." em neurons por milhão de tokens (preencher
+    # com a página de preços da Cloudflare). Sem tarifa -> padrão abaixo.
+    WORKERS_AI_NEURON_RATES: str = ""
+    # Padrão conservador (alto) para modelo sem tarifa configurada.
+    WORKERS_AI_DEFAULT_NEURONS_PER_M_IN: float = 60000.0
+    WORKERS_AI_DEFAULT_NEURONS_PER_M_OUT: float = 600000.0
+    # Preço publicado do whisper-large-v3-turbo (neurons por minuto de áudio).
+    WORKERS_AI_WHISPER_NEURONS_PER_MIN: float = 46.63
+    # bge-m3 (neurons por milhão de tokens de entrada).
+    WORKERS_AI_EMBED_NEURONS_PER_M: float = 1075.0
 
     # -- Ollama systemone / decision models (infra/llm/systemone) --
     # Sem URL própria: é o MESMO servidor Ollama de OLLAMA_URL (endpoint
@@ -139,6 +184,11 @@ class Settings(BaseSettings):
     # -- Instagram enumeration (infra/instagram) --
     IG_SESSIONID: str = ""
     IG_DESCARTADOS_FILE: str = "output/ig-descartados.jsonl"
+    # Sync incremental (python -m app sync-saved): cada coleção é lida do
+    # mais novo para o mais antigo e PARA depois de N ig_pk já conhecidos em
+    # sequência, ou no teto de páginas -- poucas requisições por dia.
+    IG_SYNC_STOP_AFTER_KNOWN: int = 10
+    IG_SYNC_MAX_PAGES: int = 20
 
     # -- ig-worker daemon --
     IG_DOWNLOADS_DIR: str = "downloads/ig"
@@ -195,6 +245,44 @@ def workers_ai_config_errors(cfg: Settings) -> list[str]:
         for name in ("WORKERS_AI_ACCOUNT_ID", "WORKERS_AI_API_TOKEN")
         if not getattr(cfg, name)
     ]
+
+
+def worker_config_errors(cfg: Settings) -> list[str]:
+    """O que falta para o worker rodar com os providers configurados.
+
+    Só NOMES de settings (nunca valores). Vazio = pode subir. Cobre o
+    caminho da nuvem (workers_ai); o caminho local (ollama/faster-whisper)
+    segue como sempre foi."""
+    errors: list[str] = []
+    uses_wai = "workers_ai" in {
+        cfg.LLM_PROVIDER,
+        cfg.VISION_PROVIDER,
+        cfg.TRANSCRIBER_PROVIDER,
+        cfg.EMBEDDING_PROVIDER,
+    }
+    if uses_wai:
+        errors += [
+            n
+            for n in ("WORKERS_AI_ACCOUNT_ID", "WORKERS_AI_API_TOKEN")
+            if not getattr(cfg, n)
+        ]
+    if cfg.LLM_PROVIDER == "workers_ai":
+        errors += [
+            n for n in ("LLM_MODEL", "LLM_FALLBACK_MODEL") if not getattr(cfg, n)
+        ]
+    if cfg.VISION_PROVIDER == "workers_ai" and not cfg.VISION_MODEL:
+        errors.append("VISION_MODEL")
+    if cfg.TRANSCRIBER_PROVIDER == "workers_ai" and not cfg.WHISPER_REMOTE_MODEL:
+        errors.append("WHISPER_REMOTE_MODEL")
+    if cfg.CLASSIFIER_PROVIDER not in {"systemone", "llm"}:
+        errors.append("CLASSIFIER_PROVIDER")
+    try:
+        from infra.llm.usage import parse_rates  # noqa: PLC0415 -- evita ciclo
+
+        parse_rates(cfg.WORKERS_AI_NEURON_RATES)
+    except ValueError:
+        errors.append("WORKERS_AI_NEURON_RATES")
+    return list(dict.fromkeys(errors))
 
 
 settings = Settings(PROJECT_ROOT="/app")

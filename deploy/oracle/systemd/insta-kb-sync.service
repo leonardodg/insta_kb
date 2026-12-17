@@ -1,0 +1,19 @@
+# Sync incremental diário dos salvos do Instagram (v2). One-shot: roda o
+# serviço `sync` do compose e sai. NÃO é deploy: não puxa imagem, não troca
+# versão, não mexe em arquivo -- usa a WORKER_IMAGE_TAG fixada à mão em
+# state/current.env. Instalado à mão pelo Leonardo SÓ depois do IG-gate
+# (RUNBOOK, seção v2.8). Desligar: `sudo systemctl disable --now insta-kb-sync.timer`.
+[Unit]
+Description=insta_kb: sync incremental dos salvos (one-shot)
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Usuário do deploy (dono de /opt/insta-kb, no grupo docker). Ajuste.
+User=<usuario-do-deploy>
+WorkingDirectory=/opt/insta-kb
+ExecStart=/usr/bin/docker compose -p insta_kb -f /opt/insta-kb/compose.yml --env-file /opt/insta-kb/state/current.env --profile ig run --rm --no-deps sync --apply
+TimeoutStartSec=30min
+NoNewPrivileges=true
