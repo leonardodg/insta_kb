@@ -1,13 +1,17 @@
-# insta_kb v1 na Oracle: SÓ o MCP público de busca (+ serviço `admin`
-# one-off para re-embedding/checagens). Sem segredos aqui: eles ficam em
-# app.env/admin.env (modo 600, fora do Git). Sem IPs, sem nomes de host.
+# insta_kb na Oracle: o MCP público de busca (v1, sempre), o serviço `admin`
+# one-off (re-embedding/migrations/checagens) e, na v2, o `worker` de
+# processamento e o `sync` dos salvos -- os dois atrás de PROFILES, então
+# `up -d` sozinho nunca os sobe. Sem segredos aqui: ficam em *.env (modo
+# 600, fora do Git). Sem IPs, sem nomes de host.
 #
 # Uso (sempre manual, pelo Leonardo -- ver RUNBOOK.md):
 #   docker compose -p insta_kb --env-file state/current.env up -d mcp
 #
 # Variáveis de state/current.env:
-#   IMAGE_TAG   sha-<commit>  (tag imutável publicada pelo release.yml)
-#   PG_NETWORK  rede Docker em que o Postgres compartilhado já está
+#   IMAGE_TAG         sha-<commit>         (MCP; tag imutável do release.yml)
+#   PG_NETWORK        rede Docker em que o Postgres compartilhado já está
+#   WORKER_IMAGE_TAG  worker-sha-<commit>  (v2; só com --profile worker/ig)
+#   MQ_NETWORK        rede Docker do RabbitMQ (v2; só com --profile worker/ig)
 
 name: insta_kb
 
@@ -57,7 +61,55 @@ services:
     mem_limit: 1g
     cpus: 1.0
 
+  # ---------------------------------------------------------------- v2
+  # Worker de processamento (Workers AI: LLM, visão, Whisper). Consome a
+  # fila do vhost do insta_kb, grava com a role insta_kb_rw, respeita o
+  # budget diário de neurons (pausa até 00:00 UTC; nada vai à DLQ por
+  # quota). `ig.env` é OPCIONAL: enquanto não existir (antes do IG-gate) o
+  # worker não tem sessão e nunca constrói o cliente autenticado.
+  # Subir: `ikb --profile worker up -d worker` (RUNBOOK, seção v2).
+  worker:
+    <<: *hardening
+    image: ghcr.io/leonardodg/insta_kb:${WORKER_IMAGE_TAG:-worker-indefinido}
+    profiles: [worker]
+    container_name: insta-kb-worker
+    restart: unless-stopped
+    env_file:
+      - path: worker.env
+      - path: ig.env
+        required: false
+    networks: [pg, mq]
+    volumes:
+      - worker-data:/data
+    tmpfs:
+      - /tmp:size=512m   # áudio cortado e quadros (descartáveis; conta no mem_limit)
+    mem_limit: 1536m
+    cpus: 1.5
+
+  # Sync incremental dos salvos (one-off): FAZ CHAMADA AUTENTICADA ao
+  # Instagram. Só depois do IG-gate liberar a Oracle (RUNBOOK, seção v2).
+  # `ikb --profile ig run --rm sync` (dry-run) / `... sync --apply`.
+  sync:
+    <<: *hardening
+    image: ghcr.io/leonardodg/insta_kb:${WORKER_IMAGE_TAG:-worker-indefinido}
+    profiles: [ig]
+    env_file: [worker.env, ig.env]
+    networks: [pg, mq]
+    volumes:
+      - worker-data:/data
+    entrypoint: ["python", "-m", "app", "sync-saved"]
+    command: []
+    mem_limit: 512m
+    cpus: 0.5
+
 networks:
   pg:
     external: true
     name: ${PG_NETWORK:?defina PG_NETWORK em state/current.env}
+  mq:
+    external: true
+    name: ${MQ_NETWORK:-mq-indefinida}
+
+volumes:
+  worker-data:
+    name: insta_kb_worker_data

@@ -1,4 +1,4 @@
-# RUNBOOK — insta_kb v1 (busca) na Oracle
+# RUNBOOK — insta_kb na Oracle (v1: busca · v2: worker)
 
 Executado **só pelo Leonardo, no terminal**. Nada aqui roda sozinho: sem cron
 de deploy, sem Watchtower, sem `git pull`/`docker pull` automático, sem
@@ -565,10 +565,245 @@ ikb down                                   # MCP fora do ar; o Nginx devolve 502
 sudo rm /etc/nginx/conf.d/insta-kb.conf && sudo nginx -t && sudo systemctl reload nginx
 ```
 
+## v2 — Worker de processamento (Workers AI)
+
+> **Só depois da v1 validada** (2A, 3 e 4 ok) e com aprovação explícita da
+> v2. Nada desta seção roda sozinho. Tudo que **autentica no Instagram**
+> depende do arquivo `ig.env`, que só é criado depois do **IG-gate** (v2.8).
+> Antes disso: o `sync` não sobe (o compose exige o arquivo), o worker não
+> tem sessão e a fila fica vazia (ninguém publica), então nenhuma
+> requisição ao Instagram sai da Oracle.
+
+O que entra: o container `insta-kb-worker` (imagem
+`ghcr.io/leonardodg/insta_kb:worker-sha-<commit>`) consome a fila do vhost
+`/insta_kb`, resume/classifica com o LLM principal (fallback automático),
+lê tela com o modelo de visão, transcreve com Whisper remoto e grava com a
+role `insta_kb_rw`. Cada chamada paga vai para a tabela `ai_usage`
+(ledger). Ao atingir `WORKERS_AI_DAILY_NEURON_BUDGET` -- ou se a Cloudflare
+recusar por quota -- a mensagem **volta para a fila** (não vai para a DLQ)
+e o worker pausa até 00:00 UTC.
+
+☁️ Variáveis extras da sessão (além das da seção 0):
+
+```bash
+export MQ_CONTAINER=<nome-do-container-do-rabbitmq>
+export MQ_NETWORK=<rede-docker-do-rabbitmq>
+```
+
+### v2.1 IDs dos modelos e tarifas (antes de preencher o worker.env)
+
+**Por quê:** o código não fixa modelo nenhum. Os IDs exatos e as tarifas
+(neurons por milhão de tokens) vêm do catálogo da sua conta, no dia.
+
+☁️ (o token é digitado no prompt invisível e vai por stdin; nada no histórico):
+
+```bash
+read -rp "account id: " ACC
+read -rs T; for q in qwen gemma whisper vision; do
+  echo "== $q"
+  printf 'Authorization: Bearer %s\n' "$T" | curl -sS -H @- \
+    "https://api.cloudflare.com/client/v4/accounts/$ACC/ai/models/search?search=$q" \
+    | python3 -c 'import json,sys; [print(m["name"], "|", (m.get("task") or {}).get("name")) for m in json.load(sys.stdin).get("result", [])]'
+done; unset T
+```
+
+**Esperado:** linhas `@cf/<autor>/<modelo> | <tarefa>`. Escolha:
+- `LLM_MODEL`: o Qwen principal (tarefa *Text Generation*);
+- `LLM_FALLBACK_MODEL`: o Gemma (*Text Generation*);
+- `VISION_MODEL`: um modelo que aceite imagem (se o Gemma escolhido for
+  multimodal, pode ser o mesmo ID);
+- `WHISPER_REMOTE_MODEL`: o Whisper (*Automatic Speech Recognition*).
+
+🌐 Tarifas: página *Workers AI → Pricing* da documentação da Cloudflare.
+Para cada modelo de texto/visão anote `entrada:saída` em neurons por **M**
+tokens e monte `WORKERS_AI_NEURON_RATES` (formato no `worker.env.example`).
+Modelo sem tarifa usa um padrão **alto** de propósito (superestima o gasto,
+nunca subestima).
+
+**Desfazer:** nada (só leitura).
+
+### v2.2 RabbitMQ: vhost e usuário próprios
+
+**Por quê:** o worker não usa o vhost `/` nem o usuário de outro serviço; um
+vazamento do `worker.env` só alcança a fila do insta_kb.
+
+☁️
+
+```bash
+docker exec "$MQ_CONTAINER" rabbitmqctl add_vhost /insta_kb
+openssl rand -hex 32        # copie para o gerenciador de senhas
+read -rs P && printf '%s\n' "$P" | docker exec -i "$MQ_CONTAINER" rabbitmqctl add_user insta_kb; unset P
+docker exec "$MQ_CONTAINER" rabbitmqctl set_permissions -p /insta_kb insta_kb \
+  '^ig\..*' '^(ig\..*|amq\.default)$' '^ig\..*'
+docker exec "$MQ_CONTAINER" rabbitmqctl list_permissions -p /insta_kb
+```
+
+**Esperado:** `insta_kb  ^ig\..*  ^(ig\..*|amq\.default)$  ^ig\..*` -- só as filas
+`ig.*`; o `amq.default` na escrita é a exchange padrão (nome vazio), por onde
+o código publica, reenfileira e manda para a DLQ.
+**Desfazer:** `docker exec "$MQ_CONTAINER" rabbitmqctl delete_user insta_kb && docker exec "$MQ_CONTAINER" rabbitmqctl delete_vhost /insta_kb`.
+
+### v2.3 Versão das imagens (MCP e worker do MESMO commit)
+
+**Por quê:** a migration da v2 (`ai_usage`) roda pelo serviço `admin`, que
+usa a imagem do MCP; as duas tags precisam vir do mesmo commit.
+
+Pegue `sha-<commit>` e `worker-sha-<commit>` no *Summary* do **Release
+image** da `main`.
+
+☁️
+
+```bash
+cd "$IKB" && cp state/current.env state/previous.env
+sed -i "s/^IMAGE_TAG=.*/IMAGE_TAG=sha-<commit>/" state/current.env
+printf 'WORKER_IMAGE_TAG=worker-sha-<commit>\nMQ_NETWORK=%s\n' "$MQ_NETWORK" >> state/current.env
+cat state/current.env
+ikb --profile worker config --quiet && echo "COMPOSE OK"
+ikb pull mcp && ikb --profile worker pull worker
+```
+
+**Esperado:** `COMPOSE OK`; as duas imagens `arm64` baixadas.
+**Desfazer:** `cp state/previous.env state/current.env`.
+
+### v2.4 Migration e role do worker
+
+☁️
+
+```bash
+ikb --profile admin run --rm admin alembic upgrade head
+ikb --profile admin run --rm admin alembic current          # esperado: b7c2e4a91f03 (head)
+docker exec -i "$PG_CONTAINER" psql -U "$PG_SUPER" -d insta_kb -v ON_ERROR_STOP=1 < sql/03_worker_role.sql
+docker exec -it "$PG_CONTAINER" psql -U "$PG_SUPER" -d postgres
+# dentro do psql:
+#   \password insta_kb_rw        (cole a senha nova; vai só o hash SCRAM)
+#   \q
+```
+
+**Esperado:** `b7c2e4a91f03 (head)`; o SQL sem erro.
+**Desfazer:** `sql/98_rollback_worker.sql` e
+`ikb --profile admin run --rm admin alembic downgrade 86ae1c999810`.
+
+### v2.5 Segredos do worker: `worker.env`
+
+☁️
+
+```bash
+cd "$IKB"
+install -m 600 worker.env.example worker.env
+nano worker.env      # DATABASE_URL (insta_kb_rw), RABBITMQ_URL, Workers AI, modelos (v2.1), tarifas
+ls -l worker.env                  # esperado: -rw-------
+grep -c '<' worker.env            # esperado: 0
+```
+
+**Não** crie `ig.env` aqui (v2.8).
+**Desfazer:** `shred -u worker.env`.
+
+### v2.6 Smoke real dos modelos e subida
+
+**Por quê:** uma chamada mínima a cada modelo (principal, fallback, visão,
+Whisper) prova conta, token, IDs e formato da resposta antes de o worker
+consumir de verdade. Gasta poucos neurons. Roda na imagem do **worker**
+(é ela que tem ffmpeg para gerar o áudio de teste).
+
+☁️
+
+```bash
+ikb --profile worker run --rm --no-deps worker python -m app models-smoke
+```
+
+**Esperado:** quatro linhas `OK llm|fallback|visao|whisper model=... latencia_ms=...`
+(no `whisper`, o áudio é um tom: texto vazio é normal). Códigos de saída:
+`2` = configuração faltando (só os NOMES aparecem) ou ffmpeg ausente;
+`3` = token recusado; `4` = erro da API em algum modelo (a linha `ERRO`
+diz qual; confira o ID no v2.1). O token nunca é impresso.
+
+Subir:
+
+```bash
+ikb --profile worker up -d worker
+ikb logs --tail 30 worker
+```
+
+**Esperado:** no log, a conexão à fila e nenhum `ERROR`. Com a fila vazia
+o worker só espera. Se faltar configuração ele sai com código 2 e o log
+lista os nomes.
+**Desfazer:** `ikb --profile worker stop worker && ikb --profile worker rm -f worker`.
+
+### v2.7 Acompanhar gasto e budget
+
+☁️
+
+```bash
+ikb --profile admin run --rm admin python -m app usage
+ikb logs --since 1h worker | grep -E 'budget|quota|fallback' || echo "sem eventos"
+```
+
+**Esperado:** `total <x> / budget 9000 neurons (estimado)`. O número é uma
+**estimativa** (tokens × tarifa do `worker.env`); confira de vez em quando
+contra o painel 🌐 *Workers AI → Usage*. Se o painel mostrar mais que o
+ledger, aumente as tarifas ou baixe o budget.
+
+Pausa por budget aparece no log como `budget diário esgotado ... pausa de
+Ns até 00:00 UTC`; a retomada é automática. Para parar de vez: `ikb stop worker`.
+
+### v2.8 IG-gate: sync diário dos salvos (bloqueado até liberar)
+
+**Por quê:** o sync lista os salvos com a sessão da conta, ou seja, faz
+chamada **autenticada** ao Instagram. A partir da Oracle isso só acontece
+quando o IG-gate liberar. Até lá, pule esta etapa: o worker processa o que
+chegar na fila.
+
+Depois de liberado, ☁️:
+
+```bash
+cd "$IKB"
+install -m 600 ig.env.example ig.env && nano ig.env        # IG_SESSIONID
+ikb --profile ig run --rm --no-deps sync                   # DRY-RUN: lista, não publica
+```
+
+**Esperado:** uma linha por coleção (`N novo(s), P página(s), parou por
+known|end|max_pages`) e `X a publicar (dry-run)`. Com o resultado
+conferido, publique uma vez à mão: `ikb --profile ig run --rm --no-deps sync --apply`.
+
+Com o `ig.env` presente, o worker também passa a baixar a mídia com a
+sessão (mais confiável que o download anônimo). Recrie-o para ler o
+arquivo: `ikb --profile worker up -d --force-recreate worker`.
+
+Agendamento diário (opcional, também só depois do IG-gate). É um job de
+**execução**, não de deploy: usa a versão fixada em `state/current.env` e
+não baixa nem troca nada. 🖥️ envie `deploy/oracle/systemd/` junto com os
+modelos (2A.2) e ☁️:
+
+```bash
+sudo install -m 644 "$IKB/systemd/insta-kb-sync.service" "$IKB/systemd/insta-kb-sync.timer" /etc/systemd/system/
+sudo sed -i "s/<usuario-do-deploy>/$USER/" /etc/systemd/system/insta-kb-sync.service
+sudo systemd-analyze verify /etc/systemd/system/insta-kb-sync.timer
+sudo systemctl daemon-reload && sudo systemctl enable --now insta-kb-sync.timer
+systemctl list-timers insta-kb-sync.timer
+```
+
+**Esperado:** próxima execução ~09:00 UTC (+ até 45 min).
+**Desfazer:** `sudo systemctl disable --now insta-kb-sync.timer && sudo rm /etc/systemd/system/insta-kb-sync.* && sudo systemctl daemon-reload && shred -u "$IKB/ig.env" && ikb --profile worker up -d --force-recreate worker`.
+
+### v2.9 Rollback da v2
+
+☁️ (a busca da v1 continua no ar o tempo todo):
+
+```bash
+sudo systemctl disable --now insta-kb-sync.timer 2>/dev/null || true
+ikb --profile worker stop worker && ikb --profile worker rm -f worker
+cp state/previous.env state/current.env && ikb up -d mcp
+# opcional (apaga o ledger e a role do worker):
+docker exec -i "$PG_CONTAINER" psql -U "$PG_SUPER" -d insta_kb -v ON_ERROR_STOP=1 < sql/98_rollback_worker.sql
+ikb --profile admin run --rm admin alembic downgrade 86ae1c999810
+docker volume rm insta_kb_worker_data
+```
+
 ## Regra: nenhum script avulso na VPS
 
 Operação na VPS usa só (a) comandos da CLI do projeto que já estão dentro da
-imagem (`python -m app embed-smoke`, `python -m app reembed`) e (b) comandos
+imagem (`python -m app embed-smoke`, `reembed`, `models-smoke`, `usage`,
+`sync-saved`) e (b) comandos
 documentados neste RUNBOOK, digitados no terminal. Nenhum script é copiado
 para a VPS nem versionado para uso pontual. Um script de teste pode existir
 **temporariamente fora do projeto** (por exemplo em `/tmp` no Alienware),
