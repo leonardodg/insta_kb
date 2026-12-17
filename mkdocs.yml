@@ -38,6 +38,9 @@ exclude_docs: |
   REVISAO_*.md
   SOLID_AUDIT.md
   superpowers/
+  ai-plans/
+  VOCABULARIO_CANDIDATO_*.md
+  COMPARACAO_*.md
 
 markdown_extensions:
   - admonition
