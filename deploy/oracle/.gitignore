@@ -1,0 +1,4 @@
+# Arquivos reais da VPS: nunca no Git (só os *.example são versionados).
+*.env
+!*.env.example
+state/
