@@ -45,7 +45,7 @@ insta-kb-mcp  (MCP_PROFILE=public: knowledge_search + kb_list_documents)
 | 4 | Conector no Muse + testes texto/áudio | Leonardo | 0,5 d | `tools/list` = exatamente as 2 tools; resposta < 15 s; funciona com o PC desligado |
 | 5A | Backup noturno `pg_dump` → MinIO + teste de restore + Uptime Kuma | Leonardo + agente | 0,5 d | 2 backups + 1 restore verificado |
 | IG-gate | Uma chamada autenticada ao Instagram a partir da Oracle | Leonardo | 1 h | decide se o worker pode rodar na Oracle |
-| 1B | Código do worker: Qwen + Gemma (fallback/rajada), visão, Whisper remoto, ledger/budget, retry/backoff, sync incremental | agente | 3–4 d | gates verdes + smoke real Whisper |
+| 1B | Código do worker: Qwen + Gemma (fallback/rajada), visão, Whisper remoto, ledger/budget, retry/backoff, sync incremental | agente | 3–4 d | gates verdes + smoke real Whisper (`python -m app models-smoke` na VPS) — **código pronto na branch `feat/v2-worker-cloud`, sem deploy** |
 | 5B | vhost RabbitMQ, worker, timers de runtime (units de sistema), soak 3 dias | Leonardo | 1 d + 3 d | 3 syncs, posts novos processados, nada em DLQ por quota |
 | 6 | Mídia (volume já expandido em 2026-12-16; ~102 GB livres), vault regenerado do banco, DLQ antiga, cutover e desligar Alienware | Leonardo + agente | 1–1,5 d + upload | runtime local desligado; tudo funcionando só na Oracle |
 
@@ -104,6 +104,33 @@ Todas com TDD, testes espelhando `tests/test_*.py`, mocks só na fronteira (HTTP
 
 ### 1A.9 Documentação
 - `docs/HANDOFF.md` e `docs/ARQUITETURA.md`: perfil público, rotação de token, provider de embeddings.
+
+## 4B. Fase 1B (v2) — o que foi feito
+
+Branch `feat/v2-worker-cloud`, criada a partir da v1. Só entra depois que o
+Leonardo validar a v1. Os comandos estão em `deploy/oracle/RUNBOOK.md`,
+seção v2.
+
+- **LLM:** `chat_completion` (endpoint OpenAI-compatível) com principal e
+  fallback, rajada por tamanho de fila e thinking desligável por modelo.
+  Os IDs vêm de settings.
+- **Visão** (`VISION_PROVIDER=workers_ai`), **Whisper remoto**
+  (`TRANSCRIBER_PROVIDER=workers_ai`, ffmpeg em pedaços) e **classificação
+  por LLM** (`CLASSIFIER_PROVIDER=llm`).
+- **Ledger e budget:** tabela `ai_usage` (migration `b7c2e4a91f03`) e
+  budget diário. Quota esgotada devolve a mensagem para a fila, sem DLQ, e
+  pausa o consumo até 00:00 UTC.
+- **Sync incremental** com parada em `ig_pk` conhecidos, e CLI
+  `sync-saved` (dry-run por padrão), `usage` e `models-smoke`.
+- **Imagem e deploy:** `Dockerfile.cloud --target worker` (ffmpeg estático);
+  job `worker-build-scan` no `release.yml` (smoke, gate < 1200 MB, Trivy,
+  SBOM; publica `worker-sha-<commit>` só na `main`); `compose.yml` com os
+  serviços `worker` (profile `worker`) e `sync` (profile `ig`);
+  `worker.env.example`, `ig.env.example`; `sql/03_worker_role.sql`
+  (`insta_kb_rw`) e `98_rollback_worker.sql`; `systemd/insta-kb-sync.*`.
+- **A confirmar com o Leonardo:** o thinking do Qwen (o padrão no código é
+  desligado nos dois modelos, e cada modelo tem sua flag) e se o timer
+  diário de sync é aceito como job de **execução** (ele não faz deploy).
 
 ## 5. Correções ao tutorial original (já incorporadas ao RUNBOOK da 1A.8)
 
