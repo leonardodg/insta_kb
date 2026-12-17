@@ -20,13 +20,19 @@ Legenda: 🖥️ = no Alienware (local) · ☁️ = na VPS · 🌐 = painel web.
 
 ## 0. Convenções desta sessão de shell
 
-☁️ Defina as variáveis no início de cada sessão SSH (ajuste os valores; eles
-são descobertos no passo 2A.1 e **não** vão para o Git):
+☁️ Defina as variáveis no início de cada sessão SSH. Os valores reais
+**não** vão para o Git (o repositório é público); descubra cada um assim:
+
+| Variável | O que é | Como descobrir (só leitura) |
+|---|---|---|
+| `IKB` | pasta do deploy | mesmo padrão das outras stacks da VPS: `~/docker-compose/insta-kb` |
+| `PG_CONTAINER` | container do Postgres compartilhado | `docker ps --format '{{.Names}}\t{{.Image}}' \| grep -i postgres` (o de imagem `pgvector/pgvector:...`) |
+| `PG_SUPER` | superuser desse Postgres (nome, não senha) | `docker exec <container> sh -c 'echo "$POSTGRES_USER"'` |
 
 ```bash
-export IKB=/opt/insta-kb          # pasta do deploy na VPS
-export PG_CONTAINER=<nome-do-container-do-postgres-compartilhado>
-export PG_SUPER=<superuser-do-postgres-compartilhado>
+export IKB=~/docker-compose/insta-kb   # pasta do deploy na VPS
+export PG_CONTAINER=<container-do-postgres-compartilhado>
+export PG_SUPER=<superuser-impresso-acima>
 cd "$IKB" 2>/dev/null || true
 ```
 
@@ -36,6 +42,9 @@ evitando uma stack duplicada):
 ```bash
 alias ikb='docker compose -p insta_kb -f "$IKB/compose.yml" --env-file "$IKB/state/current.env"'
 ```
+
+O arquivo enviado no 2A.2 chama `compose.yml`; mantenha esse nome (o alias
+depende dele).
 
 ---
 
@@ -81,9 +90,11 @@ docker exec "$PG_CONTAINER" psql -U "$PG_SUPER" -d postgres -Atc \
 🖥️ Compare com a origem (Postgres local do insta_kb):
 
 ```bash
-docker exec insta-kb-postgres psql -U kb -d knowledge -Atc "show server_version"
-docker exec insta-kb-postgres psql -U kb -d knowledge -Atc \
-  "select extversion from pg_extension where extname='vector'"
+# usuário e banco vêm do env do container (nenhuma senha aparece)
+docker exec insta_kb_devcontainer-postgres-1 sh -c \
+  'psql -U "${POSTGRES_USER:-kb}" -d "${POSTGRES_DB:-knowledge}" -Atc "show server_version"'
+docker exec insta_kb_devcontainer-postgres-1 sh -c \
+  'psql -U "${POSTGRES_USER:-kb}" -d "${POSTGRES_DB:-knowledge}" -Atc "select extversion from pg_extension where extname = \$\$vector\$\$"'
 ```
 
 **Esperado:**
@@ -126,7 +137,7 @@ scp -r deploy/oracle <usuario>@<vps>:/tmp/insta-kb-deploy
 ☁️
 
 ```bash
-sudo install -d -o "$USER" -g "$USER" -m 750 "$IKB" "$IKB/state"
+install -d -m 750 "$IKB" "$IKB/state"   # no seu home: sem sudo
 cp -r /tmp/insta-kb-deploy/. "$IKB/" && rm -rf /tmp/insta-kb-deploy
 ls "$IKB"                          # compose.yml RUNBOOK.md app.env.example ... nginx/ sql/
 ```
