@@ -414,14 +414,23 @@ nada novo em `0.0.0.0`.
 Gate de saída: HTTPS válido; 401 sem token; 404 fora de `/mcp` e `/healthz`;
 429 em abuso.
 
-### 3.1 DNS
+Desenho: igual aos outros sites da VPS. O DNS fica **com proxy da
+Cloudflare** (nuvem laranja) e a porta 443 da VPS só aceita as faixas da
+Cloudflare. O vhost lê o IP real do cliente no `CF-Connecting-IP` (bloco
+`set_real_ip_from` da etapa 2), então o limite por IP continua valendo por
+cliente. Os vhosts seguem o padrão `sites-available/` + link em
+`sites-enabled/`.
 
-🌐 No DNS de `leodg.dev`, crie um registro `A` para `insta-kb` apontando para
-o IP público da VPS. Se o DNS estiver na Cloudflare, deixe **DNS only**
-(nuvem cinza): com o proxy ligado, o Nginx veria IPs da Cloudflare e o limite
-por IP pararia de funcionar.
+### 3.1 DNS e Cloudflare
 
-🖥️ `dig +short insta-kb.leodg.dev` → o IP da VPS.
+🌐 No DNS de `leodg.dev` (Cloudflare), crie um registro `A` para `insta-kb`
+com o IP público da VPS (☁️ `curl -4 -s https://ifconfig.me`), **proxy
+ligado** (nuvem laranja). Em *SSL/TLS → Overview*, o modo do domínio deve
+ser **Full (strict)**.
+
+🖥️ `dig +short insta-kb.leodg.dev @1.1.1.1` → IPs da Cloudflare
+(`104.x`/`172.x`), não o da VPS. Se aparecer `185.199.108–111.153`, o
+registro está apontando para o GitHub Pages: corrija o IP.
 **Desfazer:** apagar o registro.
 
 ### 3.2 Etapa 1: só porta 80, para o desafio ACME
@@ -429,65 +438,76 @@ por IP pararia de funcionar.
 **Por quê:** o bloco 443 aponta para um certificado que ainda não existe. Se
 ele entrar agora, o `nginx -t` falha e o reload derruba **todos** os sites.
 
-☁️
+☁️ Confira antes que `sites-enabled/` só tem links para **arquivos** (um
+link para uma pasta quebra o `nginx -t`):
+
+```bash
+grep -n include /etc/nginx/nginx.conf        # conf.d/*.conf e sites-enabled/*
+ls -l /etc/nginx/sites-enabled/              # nenhum "-> /etc/nginx/sites-available/" (pasta)
+sudo nginx -t                                # tem de passar ANTES de mexer
+```
 
 ```bash
 sudo install -d -m 755 /var/www/certbot
-sudo cp "$IKB/nginx/insta-kb-limits.conf" /etc/nginx/conf.d/insta-kb-limits.conf
-sudo cp "$IKB/nginx/insta-kb.stage1-http.conf" /etc/nginx/conf.d/insta-kb.conf
+sudo cp "$IKB/nginx/insta-kb-limits.conf"     /etc/nginx/sites-available/insta-kb-limits.conf
+sudo cp "$IKB/nginx/insta-kb.stage1-http.conf" /etc/nginx/sites-available/insta-kb.conf
+sudo ln -s /etc/nginx/sites-available/insta-kb-limits.conf /etc/nginx/sites-enabled/insta-kb-limits.conf
+sudo ln -s /etc/nginx/sites-available/insta-kb.conf        /etc/nginx/sites-enabled/insta-kb.conf
 sudo nginx -t && sudo systemctl reload nginx
 curl -s -o /dev/null -w '%{http_code}\n' http://insta-kb.leodg.dev/   # esperado: 404
 ```
 
-Ajuste o destino se o seu Nginx usar `sites-available`/`sites-enabled` em
-vez de `conf.d`. O `insta-kb-limits.conf` precisa ficar num arquivo incluído
-no contexto `http`.
-
 **Esperado:** `syntax is ok`, `test is successful`, `404`.
-**Desfazer:** `sudo rm /etc/nginx/conf.d/insta-kb.conf /etc/nginx/conf.d/insta-kb-limits.conf && sudo nginx -t && sudo systemctl reload nginx`.
+**Desfazer:** `sudo rm /etc/nginx/sites-enabled/insta-kb.conf /etc/nginx/sites-enabled/insta-kb-limits.conf && sudo nginx -t && sudo systemctl reload nginx`
+(use `rm` só no **link**; nunca `rm -r` nem barra no fim).
 
 ### 3.3 Certificado
 
-**Por quê:** o modo `--webroot` não mexe na configuração do Nginx. A
-renovação usa o timer do próprio Certbot, que já existe se os outros sites
-usam Certbot; isso não é deploy automático.
+**Por quê:** o modo `--webroot` não mexe na configuração do Nginx (o
+`certbot --nginx` reescreveria o vhost e brigaria com a etapa 2). A
+renovação usa o timer do próprio Certbot; isso não é deploy automático.
 
-☁️
+☁️ Primeiro o ensaio (não conta no limite de 5 falhas/hora do Let's Encrypt):
 
 ```bash
 certbot --version
+sudo certbot certonly --webroot -w /var/www/certbot -d insta-kb.leodg.dev --dry-run
 sudo certbot certonly --webroot -w /var/www/certbot -d insta-kb.leodg.dev \
   --deploy-hook "systemctl reload nginx"
 sudo certbot renew --dry-run --cert-name insta-kb.leodg.dev
 ```
 
-**Esperado:** `Successfully received certificate`; `dry run` sem falhas.
+**Esperado:** `The dry run was successful`; `Successfully received
+certificate`; renovação em ensaio sem falhas.
 **Desfazer:** `sudo certbot delete --cert-name insta-kb.leodg.dev`.
 
 ### 3.4 Etapa 2: HTTPS e proxy para o MCP
 
 **Por quê:** abre só `/mcp` e `/healthz`. Todo o resto responde 404. Os
-limites por IP ficam dentro dos `location`, sem afetar outros sites.
-
-☁️ Se o `nginx -v` do 2A.1 for **menor que 1.25.1**, edite a cópia antes:
-apague a linha `http2 on;` e troque `listen 443 ssl;` por
-`listen 443 ssl http2;` (o mesmo para `[::]:443`).
+limites por IP ficam dentro dos `location`, sem afetar outros sites. O
+arquivo já usa `listen 443 ssl http2;`, que funciona no nginx 1.24.
 
 ```bash
-sudo cp "$IKB/nginx/insta-kb.stage2-https.conf" /etc/nginx/conf.d/insta-kb.conf
+sudo cp "$IKB/nginx/insta-kb.stage2-https.conf" /etc/nginx/sites-available/insta-kb.conf
 sudo nginx -t && sudo systemctl reload nginx
 ```
 
+O link em `sites-enabled/` é o mesmo da etapa 1. **Não** copie para
+`conf.d/`: dois arquivos com o mesmo `server_name` geram `conflicting
+server name` e só um deles vale.
+
 **Desfazer:** voltar para a etapa 1:
-`sudo cp "$IKB/nginx/insta-kb.stage1-http.conf" /etc/nginx/conf.d/insta-kb.conf && sudo nginx -t && sudo systemctl reload nginx`.
+`sudo cp "$IKB/nginx/insta-kb.stage1-http.conf" /etc/nginx/sites-available/insta-kb.conf && sudo nginx -t && sudo systemctl reload nginx`.
 
 ### 3.5 Testes de fora
 
-🖥️
+🖥️ Num terminal **novo** (se um comando não imprimir nada, nem `000`, o
+terminal está com a saída quebrada; `echo teste` confirma):
 
 ```bash
 U=https://insta-kb.leodg.dev
 curl -s -w ' %{http_code}\n' $U/healthz                         # {"status":"ok"} 200
+curl -sI $U/healthz | grep -i '^server'                         # server: cloudflare
 curl -s -o /dev/null -w '%{http_code}\n' $U/                    # 404
 curl -s -o /dev/null -w '%{http_code}\n' $U/docs                # 404
 curl -s -o /dev/null -w '%{http_code}\n' -X POST $U/mcp \
@@ -497,6 +517,12 @@ curl -s -o /dev/null -w '%{http_code}\n' -X POST $U/mcp \
 curl -sI http://insta-kb.leodg.dev/healthz | head -1            # 301
 # abuso: 40 requisições rápidas -> a partir de ~21 vem 429
 for i in $(seq 1 40); do curl -s -o /dev/null -w '%{http_code} ' $U/healthz; done; echo
+```
+
+☁️ Confirme que o Nginx vê o **seu** IP, não o da Cloudflare:
+
+```bash
+sudo tail -3 /var/log/nginx/insta-kb.access.log | cut -d' ' -f1   # seu IP de casa, não 104.x/172.x/162.158.x
 ```
 
 Depois, a [Checagem autenticada](#checagem-autenticada-curl) com
@@ -589,7 +615,7 @@ token antigo deixa de valer na hora.
 
 ```bash
 ikb down                                   # MCP fora do ar; o Nginx devolve 502
-sudo rm /etc/nginx/conf.d/insta-kb.conf && sudo nginx -t && sudo systemctl reload nginx
+sudo rm /etc/nginx/sites-enabled/insta-kb.conf && sudo nginx -t && sudo systemctl reload nginx
 ```
 
 ## Regra: nenhum script avulso na VPS
