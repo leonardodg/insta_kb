@@ -71,7 +71,7 @@ try:
             corpo = cast(bytes | None, corpo_raw)  # pyright: ignore
             if metodo is None or corpo is None:
                 break
-            delivery_tag: int = metodo.delivery_tag
+            delivery_tag = cast(int, metodo.delivery_tag)
             lidas += 1
             arquivo.write(corpo.decode("utf-8", "replace") + "\n")
 
