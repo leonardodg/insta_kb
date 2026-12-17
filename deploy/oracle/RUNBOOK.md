@@ -87,7 +87,7 @@ docker exec "$PG_CONTAINER" psql -U "$PG_SUPER" -d postgres -Atc \
   "select 1 from pg_database where datname='insta_kb'" | grep -q 1 && echo "JÁ EXISTE insta_kb" || echo "insta_kb livre"
 ```
 
-🖥️ Compare com a origem (Postgres local do insta_kb):
+🖥️ **No seu PC, não na VPS:** compare com a origem (Postgres local do insta_kb):
 
 ```bash
 # usuário e banco vêm do env do container (nenhuma senha aparece)
