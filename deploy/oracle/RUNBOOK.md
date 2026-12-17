@@ -596,17 +596,22 @@ porque o ufw continua fechado), (4) vhost do insta-kb na etapa 3, (5) ufw,
 ```bash
 sudo nginx -t                                                  # tem de passar ANTES de qualquer mudança
 ls /etc/nginx/snippets/ 2>/dev/null || echo "sem pasta snippets"
-# vhosts com bloco 443 (são eles que recebem o snippet; o insta-kb NÃO):
-sudo grep -l -E 'listen\s+(([0-9.]+|\[::\]):)?443\b' /etc/nginx/sites-available/* | grep -v insta-kb
+ls -l /etc/nginx/sites-enabled/ /etc/nginx/conf.d/             # o que está ATIVO (links e arquivos)
+# vhosts ATIVOS com bloco 443 (recebem o snippet; o insta-kb NÃO). Só os
+# ativos: backups (.bak, -old) em sites-available ficam intocados.
+for f in /etc/nginx/sites-enabled/* /etc/nginx/conf.d/*.conf; do [ -e "$f" ] && readlink -f "$f"; done \
+  | sort -u | xargs -r sudo grep -l -E 'listen\s+(([0-9.]+|\[::\]):)?443\b' | grep -v -E 'insta-kb|origem-cloudflare'
 # algum já usa geo/allow/deny/real_ip? (só para saber; o snippet convive com eles)
 sudo grep -n -E 'geo |allow |deny |set_real_ip_from|real_ip_header' /etc/nginx/sites-available/* /etc/nginx/conf.d/* | grep -v insta-kb
-sudo grep -n -E 'default_server' /etc/nginx/sites-available/*      # quem é o padrão da 443
+sudo nginx -T 2>/dev/null | grep -n -E 'listen .*443.*default_server'   # padrão da 443 ATIVO (vazio = o 1º bloco 443 carregado)
 sudo ufw status numbered | grep -E '\b(80|443)\b'
 which fail2ban-client && sudo fail2ban-client version || echo "fail2ban não instalado"
 ```
 
-**Esperado:** `test is successful` e a lista de vhosts 443. Anote quantos
-são (N): o 3B.3 confere que todos receberam o snippet.
+**Esperado:** `test is successful` e a lista de vhosts 443 **ativos**
+(caminhos reais, já resolvidos dos links). Anote quantos são (N): o 3B.3
+confere que todos receberam o snippet. Se o ufw tiver faixas na 443 que não
+estão em `origem-cloudflare.conf`, acrescente-as lá antes do 3B.3.
 **PARE se:** o `nginx -t` falhar (corrija antes; nada aqui pode piorar um
 Nginx que já está quebrado).
 **Desfazer:** nada (só leitura).
@@ -650,11 +655,16 @@ sudo nginx -t                                                  # ainda sem uso: 
 ```
 
 ☁️ Inclua o snippet nos blocos 443 dos **outros** sites. O `sed` insere a
-linha logo depois de cada `listen ... 443` **IPv4** (um por bloco), em
-todos os arquivos com 443, **exceto** os do insta-kb:
+linha logo depois de cada `listen ... 443` **IPv4** (um por bloco), só nos
+arquivos **ativos** (links de `sites-enabled/` resolvidos para o arquivo
+real, mais `conf.d/`), **exceto** os do insta-kb. O `readlink -f` importa:
+`sed -i` num link trocaria o link por uma cópia.
 
 ```bash
-for f in $(sudo grep -l -E 'listen\s+(([0-9.]+|\[::\]):)?443\b' /etc/nginx/sites-available/* | grep -v -E 'insta-kb|origem-cloudflare'); do
+ALVOS=$(for f in /etc/nginx/sites-enabled/* /etc/nginx/conf.d/*.conf; do [ -e "$f" ] && readlink -f "$f"; done \
+  | sort -u | xargs -r sudo grep -l -E 'listen\s+(([0-9.]+|\[::\]):)?443\b' | grep -v -E 'insta-kb|origem-cloudflare')
+echo "$ALVOS"                                                  # a mesma lista (N) do 3B.1
+for f in $ALVOS; do
   sudo grep -q 'somente-cloudflare.conf' "$f" && { echo "já tem: $f"; continue; }
   sudo sed -i -E '/^\s*listen\s+([0-9.]+:)?443\b/a\    include /etc/nginx/snippets/somente-cloudflare.conf;' "$f"
   echo "ok: $f"
@@ -664,7 +674,7 @@ done
 Confira (todo bloco 443 tem de ter o snippet):
 
 ```bash
-for f in $(sudo grep -l -E 'listen\s+(([0-9.]+|\[::\]):)?443\b' /etc/nginx/sites-available/* | grep -v -E 'insta-kb|origem-cloudflare'); do
+for f in $ALVOS; do
   printf '%-60s blocos443=%s snippet=%s\n' "$f" \
     "$(sudo grep -c -E '^\s*listen\s+([0-9.]+:)?443\b' "$f")" "$(sudo grep -c somente-cloudflare.conf "$f")"
 done
