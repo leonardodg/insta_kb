@@ -152,7 +152,7 @@ pela internet com um token Bearer.
 
 ```mermaid
 flowchart LR
-  muse["Agente externo<br/>(IP variável)"] -- "HTTPS + Bearer" --> ngx["Nginx do host<br/>limite por IP (anti-abuso)<br/>só /mcp e /healthz"]
+  muse["Agente externo<br/>(IP variável)"] -- "HTTPS 443 + Bearer<br/>(DNS only)" --> ngx["Nginx do host<br/>limite por IP (anti-abuso)<br/>só /mcp e /healthz"]
   ngx -- "127.0.0.1:8849" --> mcp["insta-kb-mcp<br/>MCP_PROFILE=public<br/>2 tools read-only"]
   mcp -- "role somente leitura" --> pg[("Postgres compartilhado<br/>database insta_kb + pgvector")]
   mcp -- "embedding da consulta" --> wai["Workers AI<br/>@cf/baai/bge-m3"]
@@ -184,6 +184,15 @@ flowchart LR
   `local-gpu`), com UID 10001 e sem segredos. O CI testa a imagem com
   filesystem read-only e sem capabilities, roda Trivy e gera SBOM. A
   publicação acontece só na `main`, com tag imutável.
+- **Borda.** O insta-kb fica fora do proxy da Cloudflare (DNS only) e é
+  atendido direto na 443: o Bot Fight Mode do plano Free bloqueava o cliente
+  de API do Muse com 403 e não aceita exceção. Os outros sites da VPS seguem
+  só via Cloudflare; como o ufw passou a abrir a 443 para todos, quem fecha
+  a conexão direta neles é o Nginx (`origem-cloudflare.conf` +
+  `snippets/somente-cloudflare.conf`, código 444, testado sobre o IP da
+  conexão, imune a header falso). Compensações da exposição direta (Bearer
+  por hash, limites por IP e por token, fail2ban opcional, logs sem
+  `Authorization`, IP de origem visível) estão no RUNBOOK, Fase 3B.
 - **Deploy.** Os modelos ficam em `deploy/oracle/` (compose, SQL, Nginx em
-  duas etapas) e o passo a passo, com rollback, em `deploy/oracle/RUNBOOK.md`.
+  etapas) e o passo a passo, com rollback, em `deploy/oracle/RUNBOOK.md`.
   Todo comando na VPS é manual.

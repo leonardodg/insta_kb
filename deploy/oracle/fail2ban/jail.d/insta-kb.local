@@ -1,0 +1,23 @@
+# fail2ban: jail do MCP público do insta-kb (Fase 3B do RUNBOOK, opcional).
+#
+# Bane por 1 h quem acumular 20 falhas (401/429) em 10 min, SÓ na porta 443
+# (iptables-multiport): SSH e o resto não são afetados. Os outros sites
+# chegam pela Cloudflare (IPs dela, nunca banidos aqui), então um ban não
+# derruba ninguém navegando neles.
+#
+# Limiares altos de propósito: o token tem 256 bits (força bruta é inviável)
+# e o Nginx já limita por IP; o jail só corta clientes insistentes (scanner,
+# ou um conector com token errado, que de qualquer forma não funcionaria).
+# Se o Muse for banido por engano: sudo fail2ban-client set insta-kb-mcp unbanip <ip>
+[insta-kb-mcp]
+enabled   = true
+filter    = insta-kb
+logpath   = /var/log/nginx/insta-kb.access.log
+backend   = auto
+port      = https
+banaction = iptables-multiport
+maxretry  = 20
+findtime  = 10m
+bantime   = 1h
+# Localhost e a VPN nunca são banidos.
+ignoreip  = 127.0.0.1/8 ::1 10.8.0.0/24
