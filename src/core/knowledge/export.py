@@ -71,7 +71,11 @@ def export_search(
             stmt = stmt.where(db.Document.id.in_(ids))
         elif query and query.strip():
             ranked = db.search_documents(
-                session, query, embed_fn=llm.embed, top_k=limit
+                session,
+                query,
+                embed_fn=llm.embed,
+                top_k=limit,
+                embedding_model=llm.EMBEDDING_MODEL,
             )
             hit_ids = [r["document_id"] for r in ranked]
             if not hit_ids:

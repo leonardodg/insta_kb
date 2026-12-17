@@ -38,6 +38,9 @@ class SearchOk(TypedDict):
     ok: Literal[True]
     query: str
     results: list[dict[str, Any]]
+    # "hybrid" (palavra-chave + semântica) ou "fts" (embedder indisponível,
+    # só palavra-chave). Opcional para não quebrar quem monta SearchOk à mão.
+    mode: NotRequired[Literal["hybrid", "fts"]]
 
 
 class AskOk(TypedDict):

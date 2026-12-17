@@ -143,3 +143,47 @@ sequenceDiagram
   DB-->>U: resultados / resposta com fontes
   U->>DB: ig_import_status(ig_pk) -- poll até status="done"
 ```
+
+## Deploy v1: busca pública na Oracle
+
+A v1 na nuvem é **só busca**. O processamento (worker, Instagram, Whisper,
+LLM) continua local até a fase 1B. Um agente externo (o Muse) chama o MCP
+pela internet com um token Bearer.
+
+```mermaid
+flowchart LR
+  muse["Agente externo<br/>(IP variável)"] -- "HTTPS + Bearer" --> ngx["Nginx do host<br/>limite por IP (anti-abuso)<br/>só /mcp e /healthz"]
+  ngx -- "127.0.0.1:8849" --> mcp["insta-kb-mcp<br/>MCP_PROFILE=public<br/>2 tools read-only"]
+  mcp -- "role somente leitura" --> pg[("Postgres compartilhado<br/>database insta_kb + pgvector")]
+  mcp -- "embedding da consulta" --> wai["Workers AI<br/>@cf/baai/bge-m3"]
+  admin["admin (one-off)<br/>re-embedding"] -- "role dona" --> pg
+  admin --> wai
+  gha["GitHub Actions<br/>build ARM64 + scan"] -- "sha-&lt;commit&gt;" --> ghcr[("GHCR")]
+  ghcr -. "pull MANUAL (RUNBOOK)" .-> mcp
+```
+
+- **Dois entrypoints e nenhuma mistura.** `mcp_server.server` é o perfil
+  completo, sem auth, só para uso local, e se recusa a subir com
+  `MCP_PROFILE` diferente de `full`. `mcp_server.public` é outro `FastMCP`,
+  que registra **só** `knowledge_search` e `kb_list_documents`: a allowlist
+  vem da construção, não de filtro por tag.
+- **Auth.** O servidor guarda só o SHA-256 do token
+  (`MCP_AUTH_TOKEN_SHA256`) e compara com `hmac.compare_digest` contra todos
+  os hashes permitidos. Vários hashes separados por vírgula permitem
+  rotacionar sem downtime. Sem hash válido, o processo não sobe.
+- **Limites.** Por IP no Nginx (anti-abuso) e por token na aplicação
+  (`MCP_PUBLIC_RATE_PER_MIN`). `top_k`, tamanho da consulta e da listagem são
+  limitados, e os trechos são truncados. Erros internos viram mensagens
+  genéricas; o detalhe fica só no log.
+- **Embeddings.** `EMBEDDING_PROVIDER` (`ollama` ou `workers_ai`) e
+  `EMBEDDING_MODEL` são configuração. A busca filtra os vetores pelo modelo
+  configurado, porque mxbai e bge-m3 têm 1024 dimensões e se misturariam sem
+  erro. Se o embedder falhar, a busca segue só com FTS e responde
+  `mode: "fts"`.
+- **Imagem.** `Dockerfile.cloud` gera uma imagem ARM64 slim (sem o extra
+  `local-gpu`), com UID 10001 e sem segredos. O CI testa a imagem com
+  filesystem read-only e sem capabilities, roda Trivy e gera SBOM. A
+  publicação acontece só na `main`, com tag imutável.
+- **Deploy.** Os modelos ficam em `deploy/oracle/` (compose, SQL, Nginx em
+  duas etapas) e o passo a passo, com rollback, em `deploy/oracle/RUNBOOK.md`.
+  Todo comando na VPS é manual.

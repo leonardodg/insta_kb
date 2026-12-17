@@ -146,6 +146,42 @@ def test_embed_calls_ollama_and_returns_vector(monkeypatch: pytest.MonkeyPatch):
     assert "/api/embeddings" in captured["url"]
 
 
+def test_embed_workers_ai_despacha_com_modelo_e_dimensao(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from infra.llm import workers_ai  # noqa: PLC0415
+
+    captured: dict[str, Any] = {}
+
+    def fake_embed_batch(
+        texts: list[str], *, model: str, dim: int
+    ) -> list[list[float]]:
+        captured.update(texts=texts, model=model, dim=dim)
+        return [[0.5] * dim]
+
+    def no_ollama(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("workers_ai não pode cair no Ollama")
+
+    monkeypatch.setattr(client, "EMBEDDING_PROVIDER", "workers_ai")
+    monkeypatch.setattr(client, "EMBEDDING_MODEL", "@modelo/fake")
+    monkeypatch.setattr(workers_ai, "embed_batch", fake_embed_batch)
+    monkeypatch.setattr(client.httpx, "post", no_ollama)
+
+    vec = client.embed("consulta")
+    assert vec == [0.5] * client.EMBEDDING_DIM_HINT
+    assert captured == {
+        "texts": ["consulta"],
+        "model": "@modelo/fake",
+        "dim": client.EMBEDDING_DIM_HINT,
+    }
+
+
+def test_embed_provider_desconhecido_falha(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(client, "EMBEDDING_PROVIDER", "outro")
+    with pytest.raises(ValueError, match="EMBEDDING_PROVIDER"):
+        client.embed("x")
+
+
 def test_chat_ollama_provider(monkeypatch: pytest.MonkeyPatch):
     def fake_post(url: str, json: dict[str, Any], timeout: float) -> SimpleNamespace:
         assert "/api/chat" in url

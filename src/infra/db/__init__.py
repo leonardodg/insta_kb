@@ -2,9 +2,11 @@ from infra.db import models, repository
 from infra.db.models import Base, Chunk, Document, Embedding
 from infra.db.repository import (
     chunk_text,
+    chunks_missing_embedding,
     count_documents,
     delete_documents,
     document_exists,
+    embedding_backlog,
     get_document_by_ig_pk,
     get_engine,
     get_session,
@@ -12,8 +14,10 @@ from infra.db.repository import (
     list_documents,
     list_ig_pks,
     reindex_all,
+    replace_chunk_embeddings,
     save_document,
     search_documents,
+    search_documents_mode,
     strip_timestamps,
 )
 
@@ -23,9 +27,11 @@ __all__ = [
     "Document",
     "Embedding",
     "chunk_text",
+    "chunks_missing_embedding",
     "count_documents",
     "delete_documents",
     "document_exists",
+    "embedding_backlog",
     "get_document_by_ig_pk",
     "get_engine",
     "get_session",
@@ -34,8 +40,10 @@ __all__ = [
     "list_ig_pks",
     "models",
     "reindex_all",
+    "replace_chunk_embeddings",
     "repository",
     "save_document",
     "search_documents",
+    "search_documents_mode",
     "strip_timestamps",
 ]

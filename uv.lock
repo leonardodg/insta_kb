@@ -80,9 +80,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "alembic" },
-    { name = "av" },
     { name = "fastapi", extra = ["standard"] },
-    { name = "faster-whisper" },
     { name = "fastmcp" },
     { name = "httpx" },
     { name = "instagrapi" },
@@ -96,6 +94,12 @@ dependencies = [
     { name = "pyyaml" },
     { name = "sqlalchemy" },
     { name = "yt-dlp" },
+]
+
+[package.optional-dependencies]
+local-gpu = [
+    { name = "av" },
+    { name = "faster-whisper" },
 ]
 
 [package.dev-dependencies]

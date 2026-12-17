@@ -12,8 +12,9 @@ Settings, `core/settings/config.py`) instead -- a mechanical swap, same value.
 
 from __future__ import annotations
 
+import logging
 import re
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import cast, create_engine, delete, func, select, text
 from sqlalchemy.dialects.postgresql import JSONB
@@ -23,6 +24,8 @@ from sqlalchemy.orm import Session, sessionmaker
 from core.contracts import CatalogFilters, DocumentDraft, Embedder
 from core.settings.config import settings
 from infra.db.models import Chunk, Document, Embedding
+
+logger = logging.getLogger(__name__)
 
 _engine: Engine | None = None
 _SessionLocal: sessionmaker[Session] | None = None
@@ -164,13 +167,42 @@ def _fuse_rankings(
     return sorted(merged.values(), key=lambda r: r["score"], reverse=True)[:top_k]
 
 
+SearchMode = Literal["hybrid", "fts"]
+
+
 def search_documents(
     session: Session,
     query: str,
     embed_fn: Embedder,
     top_k: int = 5,
+    embedding_model: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Combine Postgres full-text search with pgvector cosine similarity."""
+    """Busca híbrida (só a lista de resultados). Ver `search_documents_mode`."""
+    return search_documents_mode(
+        session, query, embed_fn, top_k=top_k, embedding_model=embedding_model
+    )[0]
+
+
+def search_documents_mode(
+    session: Session,
+    query: str,
+    embed_fn: Embedder,
+    top_k: int = 5,
+    embedding_model: str | None = None,
+) -> tuple[list[dict[str, Any]], SearchMode]:
+    """Combine Postgres full-text search with pgvector cosine similarity.
+
+    A perna de palavra-chave (FTS) roda sempre. A perna semântica depende do
+    embedder (Ollama local ou Workers AI) -- se ele falhar (rede, quota,
+    credencial), a busca NÃO falha: devolve só o ranking FTS e o modo
+    `"fts"`. Só a chamada ao embedder é protegida; erro de SQL continua
+    subindo (banco fora é problema real, não modo degradado).
+
+    `embedding_model` filtra a perna semântica pelos vetores daquele modelo.
+    Sem o filtro, vetores de modelos diferentes com a MESMA dimensão (mxbai e
+    bge-m3 são ambos 1024) seriam comparados entre si sem erro nenhum -- só
+    com resultado ruim.
+    """
     tsquery = func.plainto_tsquery("portuguese", query)
     keyword_rows = session.execute(
         select(
@@ -189,21 +221,32 @@ def search_documents(
         .limit(top_k)
     ).all()
 
-    query_vector = embed_fn(query)
-    semantic_rows = session.execute(
-        select(
+    mode: SearchMode = "hybrid"
+    semantic: list[tuple[int, str]] = []
+    try:
+        query_vector = embed_fn(query)
+    except Exception as e:  # qualquer falha do embedder degrada para FTS
+        logger.warning(
+            "embedding da consulta falhou (%s); busca só por palavra-chave",
+            type(e).__name__,
+        )
+        mode = "fts"
+    else:
+        stmt = select(
             Chunk.document_id,
             Chunk.chunk_text,
             Embedding.vector.cosine_distance(query_vector).label("distance"),
-        )
-        .join(Embedding, Embedding.chunk_id == Chunk.id)
-        .order_by(Embedding.vector.cosine_distance(query_vector))
-        .limit(top_k)
-    ).all()
+        ).join(Embedding, Embedding.chunk_id == Chunk.id)
+        if embedding_model is not None:
+            stmt = stmt.where(Embedding.model == embedding_model)
+        semantic_rows = session.execute(
+            stmt.order_by(Embedding.vector.cosine_distance(query_vector)).limit(top_k)
+        ).all()
+        semantic = [(r.document_id, r.chunk_text) for r in semantic_rows]
 
     ranked = _fuse_rankings(
         keyword_rows=[(r.document_id, r.chunk_text) for r in keyword_rows],
-        semantic_rows=[(r.document_id, r.chunk_text) for r in semantic_rows],
+        semantic_rows=semantic,
         top_k=top_k,
     )
     doc_ids = [r["document_id"] for r in ranked]
@@ -220,7 +263,7 @@ def search_documents(
                 r["title"] = d.title
                 r["source_url"] = d.source_url
                 r["summary"] = d.summary
-    return ranked
+    return ranked, mode
 
 
 def reindex_all(session: Session, embed_fn: Embedder, embedding_model: str) -> int:
@@ -243,6 +286,56 @@ def reindex_all(session: Session, embed_fn: Embedder, embedding_model: str) -> i
             )
     session.commit()
     return len(docs)
+
+
+def embedding_backlog(session: Session, model: str) -> tuple[int, int]:
+    """(chunks sem embedding do `model`, total de caracteres desses chunks)."""
+    has_model = (
+        select(Embedding.id)
+        .where(Embedding.chunk_id == Chunk.id, Embedding.model == model)
+        .exists()
+    )
+    row = session.execute(
+        select(
+            func.count(Chunk.id),
+            func.coalesce(func.sum(func.length(Chunk.chunk_text)), 0),
+        ).where(~has_model)
+    ).one()
+    return int(row[0]), int(row[1])
+
+
+def chunks_missing_embedding(
+    session: Session, model: str, limit: int
+) -> list[tuple[int, str]]:
+    """Próximo lote de chunks (id, texto) ainda sem vetor do `model`, por id."""
+    has_model = (
+        select(Embedding.id)
+        .where(Embedding.chunk_id == Chunk.id, Embedding.model == model)
+        .exists()
+    )
+    rows = session.execute(
+        select(Chunk.id, Chunk.chunk_text)
+        .where(~has_model)
+        .order_by(Chunk.id)
+        .limit(limit)
+    ).all()
+    return [(int(r.id), str(r.chunk_text)) for r in rows]
+
+
+def replace_chunk_embeddings(
+    session: Session, model: str, vectors: dict[int, list[float]]
+) -> None:
+    """Troca o vetor de cada chunk pelo do `model` (apaga os de outros
+    modelos desse chunk) e faz commit -- uma transação por lote, então uma
+    interrupção perde no máximo o lote corrente e a próxima execução retoma
+    pelo que ainda falta. Chunks e FTS não são tocados."""
+    if not vectors:
+        return
+    ids = list(vectors)
+    session.execute(delete(Embedding).where(Embedding.chunk_id.in_(ids)))
+    for chunk_id, vector in vectors.items():
+        session.add(Embedding(chunk_id=chunk_id, model=model, vector=vector))
+    session.commit()
 
 
 def delete_documents(session: Session, *, source_url: str | None = None) -> int:

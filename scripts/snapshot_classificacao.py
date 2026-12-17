@@ -21,19 +21,28 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 
-from sqlalchemy import text
+from sqlalchemy import select
 
-from infra.db import get_session
+from infra.db import Document, get_session
 
-CAMPOS = "id, source_url, ig_pk, title, tags, llm_provider, llm_model, created_at"
+# Colunas fotografadas -- via ORM, não SQL montado com f-string (o bandit
+# B608 derrubava o CI da main inteiro por causa disso, 2026-12-16).
+COLUNAS = (
+    Document.id,
+    Document.source_url,
+    Document.ig_pk,
+    Document.title,
+    Document.tags,
+    Document.llm_provider,
+    Document.llm_model,
+    Document.created_at,
+)
 
 
 def exportar(destino: Path) -> int:
     session = get_session()
     try:
-        linhas = session.execute(
-            text(f"select {CAMPOS} from documents order by id")
-        ).all()
+        linhas = session.execute(select(*COLUNAS).order_by(Document.id)).all()
     finally:
         session.close()
 

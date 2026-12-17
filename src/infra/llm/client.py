@@ -29,6 +29,7 @@ OLLAMA_URL = settings.OLLAMA_URL
 LLM_PROVIDER = settings.LLM_PROVIDER
 LLM_MODEL = settings.LLM_MODEL
 EMBEDDING_MODEL = settings.EMBEDDING_MODEL
+EMBEDDING_PROVIDER = settings.EMBEDDING_PROVIDER
 EMBEDDING_DIM_HINT = settings.EMBEDDING_DIM
 OPENAI_API_URL = settings.OPENAI_API_URL
 OPENAI_API_KEY = settings.OPENAI_API_KEY
@@ -557,9 +558,19 @@ def generate_structured(
 
 
 def embed(text: str, *, model: str | None = None) -> list[float]:
-    """Generate an embedding via Ollama. Always local, independent of
-    LLM_PROVIDER."""
+    """Embedding de um texto pelo `EMBEDDING_PROVIDER` configurado.
+
+    `ollama` (dev local) ou `workers_ai` (Oracle). Independente de
+    LLM_PROVIDER. O modelo vem do chamador ou de EMBEDDING_MODEL -- nunca de
+    constante aqui."""
     model = model or EMBEDDING_MODEL
+    if EMBEDDING_PROVIDER == "workers_ai":
+        # Lazy: o caminho Ollama (dev) não precisa importar o cliente remoto.
+        from infra.llm import workers_ai  # noqa: PLC0415
+
+        return workers_ai.embed_batch([text], model=model, dim=EMBEDDING_DIM_HINT)[0]
+    if EMBEDDING_PROVIDER != "ollama":
+        raise ValueError(f"EMBEDDING_PROVIDER desconhecido: {EMBEDDING_PROVIDER!r}")
     resp = httpx.post(
         f"{OLLAMA_URL}/api/embeddings",
         json={"model": model, "prompt": text, "keep_alive": OLLAMA_KEEP_ALIVE},

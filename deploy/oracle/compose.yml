@@ -1,0 +1,63 @@
+# insta_kb v1 na Oracle: SÓ o MCP público de busca (+ serviço `admin`
+# one-off para re-embedding/checagens). Sem segredos aqui: eles ficam em
+# app.env/admin.env (modo 600, fora do Git). Sem IPs, sem nomes de host.
+#
+# Uso (sempre manual, pelo Leonardo -- ver RUNBOOK.md):
+#   docker compose -p insta_kb --env-file state/current.env up -d mcp
+#
+# Variáveis de state/current.env:
+#   IMAGE_TAG   sha-<commit>  (tag imutável publicada pelo release.yml)
+#   PG_NETWORK  rede Docker em que o Postgres compartilhado já está
+
+name: insta_kb
+
+x-hardening: &hardening
+  image: ghcr.io/leonardodg/insta_kb:${IMAGE_TAG:?defina IMAGE_TAG em state/current.env}
+  read_only: true
+  tmpfs:
+    - /tmp:size=64m
+  cap_drop: [ALL]
+  security_opt:
+    - no-new-privileges:true
+  pids_limit: 128
+  networks: [pg]
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+services:
+  mcp:
+    <<: *hardening
+    container_name: insta-kb-mcp
+    restart: unless-stopped
+    # Credenciais: role SOMENTE LEITURA + hash do token + Workers AI.
+    env_file: [app.env]
+    environment:
+      MCP_PROFILE: public
+      MCP_HOST: 0.0.0.0   # dentro do container; o publish abaixo é só loopback
+      MCP_PORT: "8849"
+    # Só o Nginx do host alcança. Nunca 0.0.0.0.
+    ports:
+      - "127.0.0.1:8849:8849"
+    mem_limit: 512m
+    cpus: 1.0
+
+  # One-off: `docker compose ... --profile admin run --rm admin <comando>`.
+  # Nunca fica rodando, não publica porta. Usa a role DONA do banco
+  # (admin.env sobrescreve DATABASE_URL), necessária só para o re-embedding.
+  admin:
+    <<: *hardening
+    profiles: [admin]
+    env_file: [app.env, admin.env]
+    environment:
+      MCP_PROFILE: public
+    command: ["python", "-c", "print('use: run --rm admin <comando>')"]
+    mem_limit: 1g
+    cpus: 1.0
+
+networks:
+  pg:
+    external: true
+    name: ${PG_NETWORK:?defina PG_NETWORK em state/current.env}

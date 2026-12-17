@@ -12,6 +12,8 @@ usa aquele resultado — a resolução é local, sem rebote pela fachada.
 
 from __future__ import annotations
 
+from functools import partial
+
 from core.contracts import AskOk, ErrResult, ReindexOk, SearchOk
 from infra import db
 from infra.llm import client as llm
@@ -22,12 +24,18 @@ def search(query: str, top_k: int = 5) -> SearchOk | ErrResult:
         return {"ok": False, "error": "empty query"}
     session = db.get_session()
     try:
-        results = db.search_documents(session, query, embed_fn=llm.embed, top_k=top_k)
+        results, mode = db.search_documents_mode(
+            session,
+            query,
+            embed_fn=llm.embed,
+            top_k=top_k,
+            embedding_model=llm.EMBEDDING_MODEL,
+        )
     except Exception as e:
         return {"ok": False, "error": f"search failed: {e}"}
     finally:
         session.close()
-    return {"ok": True, "query": query, "results": results}
+    return {"ok": True, "query": query, "results": results, "mode": mode}
 
 
 def ask(query: str, top_k: int = 3) -> AskOk | ErrResult:
@@ -73,10 +81,15 @@ def ask(query: str, top_k: int = 3) -> AskOk | ErrResult:
 def reindex(embedding_model: str | None = None) -> ReindexOk | ErrResult:
     session = db.get_session()
     try:
+        model = embedding_model or llm.EMBEDDING_MODEL
+        # O vetor TEM de ser calculado com o mesmo modelo do rótulo gravado.
+        # Antes `llm.embed` ia sem `model` (usava sempre EMBEDDING_MODEL) e o
+        # rótulo vinha do parâmetro -- um reindex com outro nome gravou 1.271
+        # vetores com rótulo que não correspondia ao modelo real.
         count = db.reindex_all(
             session,
-            embed_fn=llm.embed,
-            embedding_model=embedding_model or llm.EMBEDDING_MODEL,
+            embed_fn=partial(llm.embed, model=model),
+            embedding_model=model,
         )
     except Exception as e:
         session.rollback()

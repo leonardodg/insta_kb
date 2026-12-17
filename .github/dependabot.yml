@@ -1,0 +1,28 @@
+version: 2
+
+# Atualizações viram PR e passam pelo CI; nada é aplicado sozinho e nada
+# chega à VPS sem o Leonardo rodar o RUNBOOK. `cooldown`: espera a versão
+# nova "assentar" alguns dias antes de propor (reduz risco de pacote
+# comprometido recém-publicado).
+updates:
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7

@@ -452,6 +452,14 @@ def kb_export(
 
 # ---------------- entrypoint ----------------
 def main() -> None:
+    # Fail-closed: este servidor expõe TODAS as tools e não tem auth. Se o
+    # ambiente pede o perfil público, subir este aqui seria abrir a admin
+    # sem token -- o público é outro entrypoint (mcp_server.public).
+    if settings.MCP_PROFILE != "full":
+        sys.exit(
+            f"MCP_PROFILE={settings.MCP_PROFILE!r}: este servidor é só o perfil "
+            "'full'; para o público use `python -m mcp_server.public`"
+        )
     transport = settings.MCP_TRANSPORT
     if transport in ("stdio", "http", "streamable-http", "sse"):
         logger.info(
