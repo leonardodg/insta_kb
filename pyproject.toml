@@ -16,11 +16,21 @@ dependencies = [
     "pgvector>=0.3.0",
     "pika>=1.3.0",
     "alembic>=1.13.0",
-    "faster-whisper>=1.0.0",
     "instagrapi>=3.0.20",
     "httpx>=0.27.0",
     "pyyaml>=6.0.0",
     "pillow>=10.0.0",
+    "yt-dlp>=2024.1.0",
+    "fastmcp>=4.0.11",
+]
+
+[project.optional-dependencies]
+# Transcrição LOCAL (GPU do Alienware, dev). A imagem da Oracle não instala
+# este extra: lá a transcrição é Whisper via Workers AI (fase 1B). Os dois
+# imports são protegidos por try/except em infra/transcriber, então o resto do
+# projeto importa sem eles. Dev local: `uv sync --extra local-gpu`.
+local-gpu = [
+    "faster-whisper>=1.0.0",
     # Pinned, not >=: faster-whisper 1.2.1's decode_audio() calls
     # av.open(..., metadata_errors="ignore") -- a kwarg PyAV removed in
     # 19.0.0. av>=12 lets uv resolve 19.x, which breaks every video
@@ -33,8 +43,6 @@ dependencies = [
     # raise TypeError. 18.1.0 = newest release that works. Found live
     # against the real ig-worker, 2026-10-07 -- see docs/HANDOFF.md.
     "av==18.1.0",
-    "yt-dlp>=2024.1.0",
-    "fastmcp>=4.0.11",
 ]
 
 [project.scripts]

@@ -58,7 +58,7 @@ RUN pip install uv
 # doc-only edits (review finding, 2026-10-07).
 COPY pyproject.toml uv.lock ./
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-install-project --no-dev
+    uv sync --frozen --no-install-project --no-dev --extra local-gpu
 
 COPY . /app
 
