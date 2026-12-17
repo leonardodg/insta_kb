@@ -427,6 +427,10 @@ Cloudflare. O vhost lê o IP real do cliente no `CF-Connecting-IP` (bloco
 cliente. Os vhosts seguem o padrão `sites-available/` + link em
 `sites-enabled/`.
 
+> **Atualização:** o Bot Fight Mode da Cloudflare bloqueia o Muse (403) e
+> não aceita exceção no plano Free. Depois da 3.5, siga a **Fase 3B**: o
+> insta-kb sai do proxy (DNS only) e passa a atender na porta 8443.
+
 ### 3.1 DNS e Cloudflare
 
 🌐 No DNS de `leodg.dev` (Cloudflare), crie um registro `A` para `insta-kb`
@@ -547,6 +551,220 @@ docker logs insta-kb-mcp 2>&1 | grep -ci 'bearer'                            # 0
 
 ---
 
+## Fase 3B — MCP na porta própria 8443 (fora do proxy da Cloudflare)
+
+**Por quê:** com a nuvem laranja, o **Bot Fight Mode** da Cloudflare
+(plano Free) responde 403 ao Muse antes de a chamada chegar à VPS. Ele não
+pode ser pulado por regra de WAF (roda fora do Ruleset Engine), e desligá-lo
+afetaria todos os sites de `leodg.dev`. Saída: só o insta-kb sai da
+Cloudflare (DNS cinza) e atende numa porta própria, a **8443**, aberta para
+todos. A 443 da VPS continua aceitando só a Cloudflare, então os outros
+sites seguem protegidos do mesmo jeito. A proteção do MCP é o token Bearer
+(só o hash na VPS), o limite por IP do Nginx e o limite por token da
+aplicação.
+
+O certificado é o mesmo da 3.3 (certificado não depende de porta) e a
+renovação continua pelo desafio HTTP na porta 80, que já é aberta.
+
+Ordem pensada para não haver janela quebrada: primeiro o Nginx escuta na
+8443 (ainda fechada por fora), depois abre o firewall, testa direto no IP e
+só então troca o DNS.
+
+**Endpoint final do Muse:** `https://insta-kb.leodg.dev:8443/mcp`.
+
+### 3B.1 Preflight (só leitura)
+
+☁️
+
+```bash
+sudo ss -lntp | grep -E ':8443\b' || echo "8443 livre"      # esperado: 8443 livre
+sudo ufw status verbose | head -5                         # esperado: Status: active
+sudo ufw status numbered | grep -E '\b(80|443|8443)\b'     # como estão 80/443 hoje
+curl -4 -s https://ifconfig.me; echo                      # IP público da VPS (anote: <ip-da-vps>)
+ls /etc/letsencrypt/live/insta-kb.leodg.dev/              # fullchain.pem privkey.pem ...
+```
+
+**PARE se:** a 8443 já estiver em uso (me chame: escolhemos outra porta).
+**Desfazer:** nada (só leitura).
+
+### 3B.2 Nginx: etapa 3 (escuta na 8443)
+
+**Por quê:** troca o vhost do insta-kb pela etapa 3: porta 80 só para o
+Certbot e redirecionamento, 443 só redireciona para a 8443 (para o nome
+nunca cair no vhost de outro site) e a 8443 com `/mcp` e `/healthz`, os
+mesmos limites de antes e sem bloco `real_ip` (sem Cloudflare na frente, o
+IP do cliente já é o real). Nada muda nos outros sites.
+
+🖥️ Envie o arquivo novo (do commit revisado):
+
+```bash
+scp deploy/oracle/nginx/insta-kb.stage3-8443.conf ubuntu@<host-da-vps>:/tmp/
+```
+
+☁️
+
+```bash
+cp /tmp/insta-kb.stage3-8443.conf "$IKB/nginx/"
+sudo cp /etc/nginx/sites-available/insta-kb.conf "$IKB/state/insta-kb.conf.antes-3b"   # cópia para o rollback
+sudo cp /tmp/insta-kb.stage3-8443.conf /etc/nginx/sites-available/insta-kb.conf && rm /tmp/insta-kb.stage3-8443.conf
+sudo nginx -t && sudo systemctl reload nginx
+sudo ss -lntp | grep -E ':8443\b'                         # nginx escutando na 8443
+curl -s -w ' %{http_code}\n' --resolve insta-kb.leodg.dev:8443:127.0.0.1 \
+  https://insta-kb.leodg.dev:8443/healthz                 # {"status":"ok"} 200
+```
+
+**Esperado:** `test is successful`; a 8443 aparece com `nginx`; `200`.
+A partir daqui a URL antiga (443 via Cloudflare) responde 301 para a 8443,
+que ainda está fechada por fora: o Muse já estava bloqueado, nada piora.
+**Desfazer:** `sudo cp "$IKB/state/insta-kb.conf.antes-3b" /etc/nginx/sites-available/insta-kb.conf && sudo nginx -t && sudo systemctl reload nginx`.
+
+### 3B.3 Firewall da VPS (ufw)
+
+**Por quê:** hoje a 443 só aceita a Cloudflare e a 8443 não está liberada.
+A regra abre **só** a 8443/TCP (IPv4 e IPv6); a 443 não é tocada.
+
+☁️
+
+```bash
+sudo ufw allow proto tcp to any port 8443 comment 'insta-kb MCP (Muse)'
+sudo ufw status numbered | grep 8443                       # duas linhas: v4 e (v6)
+```
+
+**Esperado:** `Rule added` e `Rule added (v6)`.
+**Desfazer:** `sudo ufw delete allow proto tcp to any port 8443`.
+
+### 3B.4 Firewall da Oracle (Security List ou NSG)
+
+**Por quê:** a Oracle tem um firewall próprio na frente da VPS. Sem a regra
+de entrada, a 8443 continua sem resposta mesmo com o ufw aberto.
+
+🌐 OCI Console. Primeiro descubra **onde** a regra da porta 80 mora (é lá
+que entra a 8443):
+- *Compute → Instances → (a instância) → Attached VNICs → (a VNIC)*: se
+  houver **Network security groups**, use o NSG;
+- senão, *Networking → Virtual cloud networks → (a VCN) → Subnets → (a
+  subnet da instância) → Security Lists → (a lista)*.
+
+Adicione uma **Ingress Rule**:
+
+| Campo | Valor |
+|---|---|
+| Stateless | desmarcado |
+| Source type / Source CIDR | CIDR / `0.0.0.0/0` |
+| IP Protocol | TCP |
+| Source port range | (vazio = todos) |
+| Destination port range | `8443` |
+| Description | `insta-kb MCP (Muse)` |
+
+Se a VCN tiver IPv6, repita com `::/0` (só se a regra da 80 também tiver).
+
+🖥️ Teste direto no IP, **ainda com a nuvem laranja** (o `--resolve` pula o
+DNS e vai na VPS):
+
+```bash
+curl -s -w ' %{http_code}\n' --resolve insta-kb.leodg.dev:8443:<ip-da-vps> \
+  https://insta-kb.leodg.dev:8443/healthz                 # {"status":"ok"} 200
+```
+
+**Esperado:** `200` em até 1 s. `000` (timeout) = falta a regra da Oracle
+ou do ufw.
+**Desfazer:** apagar a Ingress Rule da 8443 no console.
+
+### 3B.5 DNS: nuvem cinza (DNS only)
+
+**Por quê:** com a nuvem cinza, o nome aponta direto para a VPS e o Bot
+Fight Mode deixa de estar no caminho. Só o registro `insta-kb` muda; os
+outros sites continuam laranja.
+
+🌐 Cloudflare → DNS → registro `A` `insta-kb` → **DNS only** (nuvem
+cinza), mesmo IP da VPS. TTL Auto.
+
+🖥️
+
+```bash
+dig +short insta-kb.leodg.dev @1.1.1.1                    # <ip-da-vps> (não 104.x/172.x)
+```
+
+Se o seu PC ainda mostrar os IPs da Cloudflare, é cache local: espere até
+5 min ou rode `resolvectl flush-caches`.
+**Desfazer:** voltar a nuvem para laranja.
+
+### 3B.6 Testes de fora
+
+🖥️ Num terminal novo:
+
+```bash
+U=https://insta-kb.leodg.dev:8443
+curl -s -w ' %{http_code}\n' $U/healthz                         # {"status":"ok"} 200
+curl -sI $U/healthz | grep -i '^server'                         # server: nginx (não cloudflare)
+curl -s -o /dev/null -w '%{http_code}\n' $U/                    # 404
+curl -s -o /dev/null -w '%{http_code}\n' $U/docs                # 404
+curl -s -o /dev/null -w '%{http_code}\n' -X POST $U/mcp \
+  -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"curl","version":"0"}}}'
+# esperado: 401
+curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' http://insta-kb.leodg.dev/healthz
+# esperado: 301 https://insta-kb.leodg.dev:8443/healthz
+# abuso: 40 requisições rápidas no /healthz (burst 5) -> 429 a partir da ~7ª
+for i in $(seq 1 40); do curl -s -o /dev/null -w '%{http_code} ' $U/healthz; done; echo
+```
+
+☁️ IP real no log (sem Cloudflare, é o seu IP de casa) e nada de token:
+
+```bash
+sudo tail -3 /var/log/nginx/insta-kb.access.log | cut -d' ' -f1
+sudo grep -c -i 'authorization\|bearer' /var/log/nginx/insta-kb.access.log   # 0
+docker logs insta-kb-mcp 2>&1 | grep -ci 'bearer'                            # 0
+```
+
+Depois, a [Checagem autenticada](#checagem-autenticada-curl) com
+`MCP_URL=https://insta-kb.leodg.dev:8443/mcp`: `sessão: ok`, as 2 tools,
+`"mode":"hybrid"` e `"ok":true`.
+
+### 3B.7 Renovação do certificado continua funcionando
+
+**Por quê:** a renovação usa o desafio HTTP na porta 80, que agora chega
+direto na VPS (sem Cloudflare). O ensaio prova isso sem gastar limite.
+
+☁️
+
+```bash
+sudo certbot renew --dry-run --cert-name insta-kb.leodg.dev
+```
+
+**Esperado:** `Congratulations, all simulated renewals succeeded`.
+**Desfazer:** nada (ensaio).
+
+### 3B.8 Conector do Muse
+
+🌐 No conector MCP do Muse, troque a URL para
+`https://insta-kb.leodg.dev:8443/mcp` (o token continua o mesmo, como
+`Authorization: Bearer`). Testes da Fase 4: `tools/list` com exatamente as
+2 tools; resposta < 15 s; funciona com o Alienware desligado. No log do
+☁️ `insta-kb-mcp` a chamada aparece com `200`; se o Muse ainda receber 403
+com `server: cloudflare`, o DNS do lado dele ainda está em cache (TTL de até
+5 min).
+
+### 3B.9 Rollback completo da Fase 3B
+
+Volta ao desenho da etapa 2 (atrás da Cloudflare, 443). Lembre que nele o
+Muse volta a levar 403 do Bot Fight Mode.
+
+```bash
+# 🌐 Cloudflare: registro insta-kb de volta para laranja (proxied)
+# ☁️
+sudo cp "$IKB/state/insta-kb.conf.antes-3b" /etc/nginx/sites-available/insta-kb.conf
+sudo nginx -t && sudo systemctl reload nginx
+sudo ufw delete allow proto tcp to any port 8443
+# 🌐 OCI: apagar a Ingress Rule da 8443
+```
+
+**Gate 3B:** 8443 com `server: nginx` e IP real no log; 401 sem token; 404
+fora de `/mcp` e `/healthz`; 429 em rajada; checagem autenticada ok;
+renovação em ensaio ok; Muse com `tools/list` = 2 tools.
+
+---
+
 ## Checagem autenticada (curl)
 
 Verifica o MCP como o Muse faria: abre a sessão com o token, lista as tools e
@@ -556,7 +774,7 @@ curl pelo stdin (`-H @-`), então não aparece na lista de processos nem no
 histórico do shell. A saída mostra só nomes, `ok` e `mode`.
 
 ```bash
-MCP_URL=http://127.0.0.1:8849/mcp     # Fase 3: https://insta-kb.leodg.dev/mcp
+MCP_URL=http://127.0.0.1:8849/mcp     # de fora (Fase 3B): https://insta-kb.leodg.dev:8443/mcp
 read -rsp 'Token do MCP: ' T; echo
 echo "tamanho: ${#T}"                        # 64; 0 = o colar falhou (use Ctrl+Shift+V)
 printf '%s' "$T" | sha256sum | cut -c1-8     # = início do MCP_AUTH_TOKEN_SHA256 da VPS
