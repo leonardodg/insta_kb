@@ -25,12 +25,12 @@ Legenda: 🖥️ = no Alienware (local) · ☁️ = na VPS · 🌐 = painel web.
 
 | Variável | O que é | Como descobrir (só leitura) |
 |---|---|---|
-| `IKB` | pasta do deploy | mesmo padrão das outras stacks da VPS: `~/docker-compose/insta-kb` |
+| `IKB` | pasta do deploy | `~/insta-kb` (projetos próprios ficam no home; `~/docker-compose/` é só para stacks de terceiros) |
 | `PG_CONTAINER` | container do Postgres compartilhado | `docker ps --format '{{.Names}}\t{{.Image}}' \| grep -i postgres` (o de imagem `pgvector/pgvector:...`) |
 | `PG_SUPER` | superuser desse Postgres (nome, não senha) | `docker exec <container> sh -c 'echo "$POSTGRES_USER"'` |
 
 ```bash
-export IKB=~/docker-compose/insta-kb   # pasta do deploy na VPS
+export IKB=~/insta-kb                  # pasta do deploy na VPS
 export PG_CONTAINER=<container-do-postgres-compartilhado>
 export PG_SUPER=<superuser-impresso-acima>
 cd "$IKB" 2>/dev/null || true
