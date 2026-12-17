@@ -1,0 +1,15 @@
+# Contexto do Dockerfile.cloud em modo ALLOWLIST: tudo fica de fora, exceto
+# o que a imagem copia. Garante que .env, secrets/, output/, downloads/
+# (GBs de mídia), dumps, .pgdata, docs e testes nunca chegam ao daemon.
+# (O BuildKit usa este arquivo no lugar do .dockerignore da raiz só para
+# este Dockerfile -- o build do devcontainer continua igual.)
+*
+!pyproject.toml
+!uv.lock
+!alembic.ini
+!src/
+!scripts/
+!migrations/
+**/__pycache__
+**/*.py[cod]
+**/.env*

@@ -1,0 +1,148 @@
+name: Release image
+
+# Constrói a imagem ARM64 do MCP público (Dockerfile.cloud) num runner ARM
+# NATIVO (sem QEMU), testa, escaneia e gera SBOM. Só PUBLICA no GHCR em push
+# na main (tag imutável sha-<commit>). Branches feat/** e PRs só constroem e
+# escaneiam.
+#
+# NÃO FAZ DEPLOY. Não há SSH, segredo ou credencial da VPS aqui. A VPS só
+# troca de imagem quando o Leonardo roda o RUNBOOK (deploy/oracle/RUNBOOK.md)
+# no terminal.
+
+on:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  # Nunca cancela uma publicação na main no meio; branches podem cancelar.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  IMAGE: ghcr.io/leonardodg/insta_kb
+  LOCAL_TAG: insta-kb:ci
+  MAX_IMAGE_BYTES: "800000000"
+
+jobs:
+  build-scan:
+    name: Build ARM64, smoke, scan, SBOM
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # Sem cache do GitHub de propósito (release não reaproveita cache que
+      # um PR poderia ter envenenado).
+      - name: Build linux/arm64
+        run: >-
+          docker buildx build --platform linux/arm64
+          -f Dockerfile.cloud -t "$LOCAL_TAG" --load .
+
+      - name: Smoke (imports, não-root, arquivos, fail-closed, healthz/401)
+        run: .github/scripts/container_smoke.sh "$LOCAL_TAG"
+
+      - name: Gate de tamanho (< 800 MB)
+        run: |
+          size="$(docker image inspect "$LOCAL_TAG" --format '{{.Size}}')"
+          echo "tamanho da imagem: $size bytes (limite $MAX_IMAGE_BYTES)"
+          echo "Imagem: $((size / 1000000)) MB" >> "$GITHUB_STEP_SUMMARY"
+          test "$size" -lt "$MAX_IMAGE_BYTES"
+
+      # Vulnerabilidades CRITICAL/HIGH com correção disponível derrubam o
+      # build; segredos em qualquer camada também.
+      - name: Trivy (vulnerabilidades + segredos na imagem)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ env.LOCAL_TAG }}
+          scanners: vuln,secret
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+          # Falso positivo conhecido: chave PÚBLICA de cliente embutida no
+          # extractor "shahid" do yt-dlp (código de terceiro, não usado pela
+          # v1). Só este arquivo é pulado; o resto da imagem segue escaneado.
+          skip-files: /opt/venv/lib/python3.14/site-packages/yt_dlp/extractor/shahid.py
+
+      - name: SBOM (SPDX)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ env.LOCAL_TAG }}
+          format: spdx-json
+          output: sbom.spdx.json
+
+      - name: Upload SBOM
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-${{ github.sha }}
+          path: sbom.spdx.json
+          retention-days: 90
+
+      # A MESMA imagem escaneada é a publicada: vai como artefato para o job
+      # de publicação (que é o único com permissão de escrita no GHCR).
+      - name: Exportar imagem para publicação
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: docker save "$LOCAL_TAG" | gzip -1 > image.tar.gz
+
+      - name: Upload imagem
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-${{ github.sha }}
+          path: image.tar.gz
+          retention-days: 1
+
+  publish:
+    name: Publish ghcr (sha-<commit>)
+    needs: build-scan
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Download imagem
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image-${{ github.sha }}
+
+      - name: Carregar imagem
+        run: gunzip -c image.tar.gz | docker load
+
+      # GITHUB_TOKEN de curta duração, só neste job, só com packages:write.
+      - name: Login no GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Tag imutável: sha-<commit completo>. Não existe tag móvel (latest):
+      # a VPS sempre fixa uma versão exata em state/current.env.
+      - name: Push sha-<commit>
+        run: |
+          target="$IMAGE:sha-$GITHUB_SHA"
+          docker tag "$LOCAL_TAG" "$target"
+          docker push "$target"
+          digest="$(docker image inspect "$target" --format '{{index .RepoDigests 0}}')"
+          {
+            echo "### Imagem publicada (sem deploy)"
+            echo "- tag: \`$target\`"
+            echo "- digest: \`$digest\`"
+            echo "- para usar na VPS: \`IMAGE_TAG=sha-$GITHUB_SHA\` (RUNBOOK, seção Release)"
+          } >> "$GITHUB_STEP_SUMMARY"

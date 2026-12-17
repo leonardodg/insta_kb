@@ -1,0 +1,71 @@
+# syntax=docker/dockerfile:1
+#
+# Imagem slim do insta_kb para a Oracle (ARM64): só o MCP público de busca
+# (fase 1A). Sem faster-whisper/av/CUDA (extra `local-gpu` não instalado),
+# sem Ollama, sem dados do projeto, sem segredos. Construída e publicada SÓ
+# pelo GitHub Actions (release.yml); a VPS apenas faz `docker compose pull`
+# manual. Contexto restrito por Dockerfile.cloud.dockerignore (allowlist).
+#
+# Bases fixadas por digest (Dependabot atualiza). Python 3.14.11, Debian 13
+# (trixie): a bookworm tinha CVEs HIGH já corrigidos em util-linux/PAM/shadow.
+
+ARG PYTHON_IMAGE=python:3.14-slim-trixie@sha256:03d49e06b761277805c529646a538515c22d7b1e2240fc62b704b0e027a2ae2e
+
+# ---------------------------------------------------------------- builder
+FROM ghcr.io/astral-sh/uv:0.12.23@sha256:61d393e44e249f2e4b526b6c7ddcecce245946826e608e11c93ad4f5bba55b21 AS uv
+FROM ${PYTHON_IMAGE} AS builder
+
+COPY --from=uv /uv /bin/uv
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_PYTHON_DOWNLOADS=never \
+    UV_PROJECT_ENVIRONMENT=/opt/venv
+
+WORKDIR /build
+COPY pyproject.toml uv.lock ./
+# --no-install-project: o código entra por PYTHONPATH no runtime (o pacote
+# `app` do build backend não empacota core/infra/...). --no-dev: sem
+# ruff/pyright/pytest. Sem --extra local-gpu: sem faster-whisper/av.
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-dev --no-install-project
+
+# ---------------------------------------------------------------- runtime
+FROM ${PYTHON_IMAGE} AS runtime
+
+# Usuário fixo sem shell nem home. pip/ensurepip saem do runtime: a app não
+# instala nada em execução, e o pip embute um pkg_resources do setuptools
+# 70.3.0 (CVE-2025-47273) que o Trivy acusa. Pacotes do SO atualizados para
+# pegar correções de segurança publicadas depois do digest da base.
+RUN apt-get update \
+ && apt-get upgrade -y --no-install-recommends \
+ && rm -rf /var/lib/apt/lists/* \
+ && python -m pip uninstall -y pip \
+ && rm -rf /usr/local/lib/python3.14/ensurepip \
+ && groupadd --gid 10001 app \
+ && useradd --uid 10001 --gid app --no-create-home --shell /usr/sbin/nologin app
+
+COPY --from=builder /opt/venv /opt/venv
+
+WORKDIR /app
+COPY --chown=root:root src ./src
+COPY --chown=root:root scripts ./scripts
+COPY --chown=root:root migrations ./migrations
+COPY --chown=root:root alembic.ini ./
+
+# MCP_PROFILE=public por padrão: a imagem nunca sobe o perfil "full" (sem
+# auth) por engano. Sem hash configurado, o processo sai com erro.
+ENV PATH=/opt/venv/bin:$PATH \
+    PYTHONPATH=/app/src \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    MCP_PROFILE=public \
+    MCP_HOST=0.0.0.0 \
+    MCP_PORT=8849
+
+USER app
+EXPOSE 8849
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD ["python", "-c", "import os, sys, urllib.request; r = urllib.request.urlopen('http://127.0.0.1:' + os.environ.get('MCP_PORT', '8849') + '/healthz', timeout=3); sys.exit(0 if r.status == 200 else 1)"]
+
+CMD ["python", "-m", "mcp_server.public"]
