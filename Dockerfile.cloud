@@ -48,7 +48,6 @@ COPY --from=builder /opt/venv /opt/venv
 
 WORKDIR /app
 COPY --chown=root:root src ./src
-COPY --chown=root:root scripts ./scripts
 COPY --chown=root:root migrations ./migrations
 COPY --chown=root:root alembic.ini ./
 

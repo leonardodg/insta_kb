@@ -14,6 +14,7 @@
 5. Modelo é configuração (env), nunca constante no código.
 6. Kaggle, Colab e GCP não fazem parte do projeto.
 7. Sem commit/push sem pedido explícito.
+8. **Nenhum script avulso novo.** O que é necessário vira comando da CLI do projeto (`python -m app ...`, dentro da imagem), teste automatizado em `tests/` ou comando documentado no RUNBOOK. Um script de teste pode existir só temporariamente fora do projeto (ex.: `/tmp`), para validar algo, e depois é descartado: nunca é versionado, nunca entra na imagem e nunca vai para a VPS, para não deixar superfície vulnerável lá. Smoke de CI segue a mesma regra: comando inline no workflow ou teste automatizado. Os scripts antigos de `scripts/` (anteriores à 1A) ficam como estão, mas fora da imagem da nuvem.
 
 ## 2. Arquitetura da v1 (somente busca)
 
@@ -66,7 +67,7 @@ Todas com TDD, testes espelhando `tests/test_*.py`, mocks só na fronteira (HTTP
 - Novo `src/infra/llm/workers_ai.py`: `embed_batch(texts, model) -> list[list[float]]` (POST `/accounts/{id}/ai/run/{model}` com `{"text": [...]}`), httpx com timeout, retry curto só em 429/5xx/timeout, erros tipados (`WorkersAIAuthError` sem retry, `WorkersAIError`), validação de dimensão = `EMBEDDING_DIM`, nunca loga token.
 - `client.embed` despacha por `EMBEDDING_PROVIDER`.
 - Formato da resposta confirmado pelo smoke real da 2A (o teste usa fixture no formato documentado; ajustar se o smoke divergir).
-- Novo `scripts/workers_ai_smoke.py`: lê account/token só do ambiente, embeda 2 frases fixas e imprime apenas status, dimensão, nº de vetores e latência (nunca token, account id ou vetores). Roda **na VPS, na 2A**, como container one-off com o token de produção que o Leonardo grava direto lá — nenhum token novo passa pelo Alienware nem pelo chat. O token temporário do bakeoff já foi apagado (2026-12-16).
+- Smoke real: `python -m app embed-smoke` (CLI do projeto, `src/app/cli.py`): lê account/token só do ambiente, embeda 2 frases fixas e imprime apenas modelo, nº de vetores, dimensão e latência (nunca token, account id ou vetores). Roda **na VPS, na 2A**, no serviço `admin` com o token de produção que o Leonardo grava direto lá. O token temporário do bakeoff já foi apagado (2026-12-16).
 - Token de produção recomendado: permissão só "Workers AI" da conta, com filtro de IP de cliente restrito ao IP público da VPS e data de expiração/rotação registrada.
 
 ### 1A.3 Busca resiliente
@@ -74,7 +75,7 @@ Todas com TDD, testes espelhando `tests/test_*.py`, mocks só na fronteira (HTTP
 - Resultado informa `mode: "hybrid" | "fts"` (campo opcional em `SearchOk`).
 
 ### 1A.4 Re-embedding retomável
-- `scripts/reembed.py`: `--dry-run` (default; mostra chunks pendentes, caracteres e estimativa de neurons), `--apply`, `--batch-size 50`, `--max-batches`. Atualiza só chunks cujo embedding não é do modelo alvo, uma transação por lote; retomável pela própria diferença de modelo; não apaga chunks.
+- `python -m app reembed` (CLI do projeto): dry-run por padrão ( mostra chunks pendentes, caracteres e estimativa de neurons), `--apply`, `--batch-size 50`, `--max-batches`. Atualiza só chunks cujo embedding não é do modelo alvo, uma transação por lote; retomável pela própria diferença de modelo; não apaga chunks.
 
 ### 1A.5 Perfil público do MCP
 - Novo `src/mcp_server/auth.py`: `BearerHashVerifier(TokenVerifier)` — SHA-256 + `hmac.compare_digest` contra cada hash; `AccessToken` com `client_id` = prefixo do hash (nunca o token).
@@ -84,7 +85,7 @@ Todas com TDD, testes espelhando `tests/test_*.py`, mocks só na fronteira (HTTP
 - Testes HTTP contra `mcp.http_app()`: `/healthz` 200 sem token; `/mcp` sem token e com token errado → 401; token certo → `tools/list` com **exatamente** as 2 tools; rotação com 2 hashes; clamps; erro genérico; limite por token → erro; `full` mantém comportamento atual.
 
 ### 1A.6 Imagem slim ARM64
-- `Dockerfile.cloud` multi-stage (`python:3.14-slim`), `uv sync --frozen --no-dev` sem o extra `local-gpu`, só `src/`, `scripts/`, `migrations/`, `alembic.ini`; usuário não-root UID 10001; `HEALTHCHECK` em `/healthz`. Meta < 800 MB. Sem ffmpeg na v1 (entra na 1B).
+- `Dockerfile.cloud` multi-stage (`python:3.14-slim`), `uv sync --frozen --no-dev` sem o extra `local-gpu`, só `src/`, `migrations/`, `alembic.ini` (sem `scripts/` nem pip); usuário não-root UID 10001; `HEALTHCHECK` em `/healthz`. Meta < 800 MB. Sem ffmpeg na v1 (entra na 1B).
 
 ### 1A.7 CI/CD
 - `ci.yml`: `permissions: contents: read`, `timeout-minutes`, `persist-credentials: false`, actions fixadas por SHA, `uv sync --frozen`, gates atuais + scan de segredo no repositório.
@@ -98,7 +99,8 @@ Todas com TDD, testes espelhando `tests/test_*.py`, mocks só na fronteira (HTTP
   - **Duas roles:** `insta_kb_ro` (somente leitura, `default_transaction_read_only`, `statement_timeout 5s`), usada pelo MCP público; `insta_kb` (dona), usada só pelo `admin`.
   - Senhas definidas com `\password`: nada em texto puro em log ou histórico.
 - `deploy/oracle/sql/` (roles, grants, rollback, contagens), `app.env.example`/`admin.env.example` (`DATABASE_URL` completo, ver armadilha no HANDOFF), `nginx/` (zonas `ikb_*` em `conf.d`, etapa 80, etapa 443; ambas validadas com `nginx -t`), `RUNBOOK.md` (2A, 3, release/rollback, rotação de token, emergência).
-- `scripts/mcp_public_check.py`: verifica 401, `tools/list` e uma busca de ponta a ponta. O token é pedido sem eco, nunca por argv.
+- Checagem ponta a ponta (401, `tools/list`, uma busca): comandos `curl` documentados no RUNBOOK, com o token lido por `read -s` e passado pelo stdin (`-H @-`). Sem script versionado.
+- Smoke da imagem no CI: passos inline no `release.yml` (imports, CLI, não-root, nada proibido em `/app`, fail-closed, `/healthz` 200 e `/mcp` 401).
 
 ### 1A.9 Documentação
 - `docs/HANDOFF.md` e `docs/ARQUITETURA.md`: perfil público, rotação de token, provider de embeddings.

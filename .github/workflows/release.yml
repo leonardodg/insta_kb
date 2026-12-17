@@ -51,8 +51,74 @@ jobs:
           docker buildx build --platform linux/arm64
           -f Dockerfile.cloud -t "$LOCAL_TAG" --load .
 
-      - name: Smoke (imports, não-root, arquivos, fail-closed, healthz/401)
-        run: .github/scripts/container_smoke.sh "$LOCAL_TAG"
+      # Smoke com as mesmas travas do compose da Oracle (sem rede,
+      # read-only, sem capabilities, no-new-privileges, limites).
+      - name: "Smoke: imports, CLI e ausência do extra local-gpu"
+        run: |
+          docker run --rm --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges:true --entrypoint python "$LOCAL_TAG" -c '
+          import importlib.util as u
+          import mcp_server.public, app.cli, core.knowledge.reembed, infra.llm.workers_ai
+          assert u.find_spec("faster_whisper") is None, "faster_whisper na imagem"
+          assert u.find_spec("av") is None, "av na imagem"
+          assert u.find_spec("pip") is None, "pip na imagem"
+          print("ok")'
+          docker run --rm --network none --read-only --entrypoint python "$LOCAL_TAG" -m app --help >/dev/null
+
+      - name: "Smoke: usuário não-root e nada proibido em /app"
+        run: |
+          uid="$(docker run --rm --network none --entrypoint id "$LOCAL_TAG" -u)"
+          test "$uid" = "10001" || { echo "UID inesperado: $uid"; exit 1; }
+          docker run --rm --network none --entrypoint sh "$LOCAL_TAG" -c '
+          for p in /app/.env /app/secrets /app/tests /app/docs /app/scripts /app/output /app/downloads /app/.git /app/.pgdata; do
+            if [ -e "$p" ]; then echo "PROIBIDO: $p"; exit 1; fi
+          done'
+
+      - name: "Smoke: fail-closed sem MCP_AUTH_TOKEN_SHA256"
+        run: |
+          set +e
+          out="$(docker run --rm --network none --read-only --cap-drop ALL "$LOCAL_TAG" 2>&1)"
+          code=$?
+          set -e
+          echo "$out"
+          test "$code" -ne 0 || { echo "subiu sem hash!"; exit 1; }
+          grep -q "MCP_AUTH_TOKEN_SHA256" <<<"$out"
+
+      - name: "Smoke: /healthz=200 e /mcp sem token=401"
+        run: |
+          # Hash de um valor fictício (não é credencial de lugar nenhum).
+          test_hash="$(printf 'smoke-ci-sem-valor' | sha256sum | cut -d' ' -f1)"
+          docker run --rm --network none --read-only --tmpfs /tmp:size=64m \
+            --cap-drop ALL --security-opt no-new-privileges:true \
+            --memory 512m --pids-limit 128 \
+            -e MCP_AUTH_TOKEN_SHA256="$test_hash" -e EMBEDDING_PROVIDER=ollama \
+            --entrypoint sh "$LOCAL_TAG" -c '
+          python -m mcp_server.public >/tmp/srv.log 2>&1 &
+          python - <<EOF
+          import json, sys, time, urllib.error, urllib.request
+          base = "http://127.0.0.1:8849"
+          for _ in range(60):
+              try:
+                  r = urllib.request.urlopen(base + "/healthz", timeout=2)
+                  break
+              except Exception:
+                  time.sleep(0.5)
+          else:
+              print(open("/tmp/srv.log").read()); sys.exit("servidor não respondeu")
+          assert r.status == 200 and json.loads(r.read()) == {"status": "ok"}
+          body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+              "protocolVersion": "2025-03-26", "capabilities": {},
+              "clientInfo": {"name": "smoke", "version": "0"}}}).encode()
+          req = urllib.request.Request(base + "/mcp", data=body, headers={
+              "Content-Type": "application/json",
+              "Accept": "application/json, text/event-stream"})
+          try:
+              urllib.request.urlopen(req, timeout=5)
+              sys.exit("/mcp respondeu SEM token")
+          except urllib.error.HTTPError as e:
+              assert e.code == 401, e.code
+          print("healthz=200 mcp_sem_token=401")
+          EOF'
 
       - name: Gate de tamanho (< 800 MB)
         run: |

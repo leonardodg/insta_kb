@@ -8,7 +8,6 @@
 !uv.lock
 !alembic.ini
 !src/
-!scripts/
 !migrations/
 **/__pycache__
 **/*.py[cod]

@@ -25,16 +25,25 @@ Ordem: T0 → **1A** → 2A → 3 → 4 → 5A → IG-gate → 1B → 5B → 6.
 - **1A.1 a 1A.5:** settings do perfil público e do Workers AI;
   `faster-whisper`/`av` movidos para o extra `local-gpu`; cliente
   `infra/llm/workers_ai.py`; busca que cai para FTS se o embedder falhar
-  (`mode`) e filtra vetores por modelo; `scripts/reembed.py` (dry-run por
-  padrão, retomável); `src/mcp_server/public.py` (2 tools read-only, Bearer
+  (`mode`) e filtra vetores por modelo; re-embedding retomável (dry-run
+  por padrão); `src/mcp_server/public.py` (2 tools read-only, Bearer
   por hash, limite por token, erros genéricos).
 - **1A.6 a 1A.9:** `Dockerfile.cloud` com contexto em allowlist
-  (`Dockerfile.cloud.dockerignore`); `.github/scripts/container_smoke.sh`;
+  (`Dockerfile.cloud.dockerignore`); smoke da imagem inline no workflow;
   `release.yml` (ARM64 nativo, smoke, limite de 800 MB, Trivy, SBOM,
   publicação só na `main`); `ci.yml` com actions fixadas por SHA,
   `persist-credentials: false`, scan de segredos e zizmor; `dependabot.yml`
   com cooldown; `deploy/oracle/` (compose, SQL de roles, Nginx em duas
-  etapas, RUNBOOK); `scripts/mcp_public_check.py`.
+  etapas, RUNBOOK).
+- **CLI do projeto (`python -m app`, `src/app/cli.py`):** `embed-smoke` e
+  `reembed`, com testes em `tests/test_app_cli.py`. O console script `app`
+  (antes um stub "hello") aponta para ela.
+- **Regra (Leonardo, 2026-12-17): nenhum script avulso novo.** O que é
+  necessário vira comando da CLI, teste automatizado ou comando documentado
+  no RUNBOOK. Script de teste só temporário fora do projeto (ex.: `/tmp`),
+  descartado depois: nunca versionado, nunca na imagem, nunca na VPS. Smoke
+  de CI = passos inline no workflow ou teste. A imagem da nuvem não leva
+  `scripts/`.
 - **CI da `main` estava vermelho desde `c32f5a2`:** um bandit B608 antigo em
   `scripts/snapshot_classificacao.py` falhava o job, e com isso pip-audit e
   pytest não rodavam no GitHub. Corrigido trocando o SQL montado com

@@ -292,7 +292,7 @@ e formato da resposta antes de gastar quota com o re-embedding.
 ☁️
 
 ```bash
-ikb --profile admin run --rm admin python scripts/workers_ai_smoke.py
+ikb --profile admin run --rm admin python -m app embed-smoke
 ```
 
 **Esperado:** `OK model=@cf/baai/bge-m3 vetores=2 dim=1024 latencia_ms=...`.
@@ -329,15 +329,12 @@ ss -lnt | grep 8849                # esperado: SÓ 127.0.0.1:8849
 docker logs insta-kb-mcp 2>&1 | tail -20   # sem Traceback
 ```
 
-Checagem completa com o token (pedido sem eco; o container `admin` está na
-mesma rede e alcança o MCP pelo nome):
+Checagem completa com o token: rode o bloco da seção
+[Checagem autenticada](#checagem-autenticada-curl) com
+`MCP_URL=http://127.0.0.1:8849/mcp`.
 
-```bash
-ikb --profile admin run --rm -it admin \
-  python scripts/mcp_public_check.py http://insta-kb-mcp:8849/mcp
-```
-
-**Esperado:** quatro linhas `OK` e `TUDO OK`. Antes do re-embedding,
+**Esperado:** `sessão: ok`, exatamente `kb_list_documents` e
+`knowledge_search`, `"ok":true`. Antes do re-embedding,
 `mode=hybrid` vem com resultados só de palavra-chave, porque ainda não há
 vetores bge-m3. É normal.
 
@@ -347,7 +344,7 @@ vetores bge-m3. É normal.
 
 **Por quê:** os vetores atuais são do `mxbai-embed-large` (e 1.271 têm o
 rótulo errado `fake-embed-test-v2`). Os dois modelos têm 1024 dimensões, e
-misturá-los estragaria a busca. O script grava um lote por vez, então pode
+misturá-los estragaria a busca. O comando grava um lote por vez, então pode
 ser interrompido e retomado.
 
 Custo estimado: cerca de 3,6 mil neurons, dentro da quota gratuita diária
@@ -357,15 +354,15 @@ Custo estimado: cerca de 3,6 mil neurons, dentro da quota gratuita diária
 
 ```bash
 # 1) simulação: não grava nada; mostra pendências e custo estimado
-ikb --profile admin run --rm admin python scripts/reembed.py
+ikb --profile admin run --rm admin python -m app reembed
 
 # 2) dois lotes de verdade, para conferir
-ikb --profile admin run --rm admin python scripts/reembed.py --apply --max-batches 2
+ikb --profile admin run --rm admin python -m app reembed --apply --max-batches 2
 docker exec -i "$PG_CONTAINER" psql -U "$PG_SUPER" -d insta_kb -At \
   -c "select model, count(*) from embeddings group by model order by model"
 
 # 3) o resto (pode interromper com Ctrl+C e rodar de novo: retoma)
-ikb --profile admin run --rm admin python scripts/reembed.py --apply
+ikb --profile admin run --rm admin python -m app reembed --apply
 docker exec -i "$PG_CONTAINER" psql -U "$PG_SUPER" -d insta_kb -At < "$IKB/sql/10_checks.sql"
 ```
 
@@ -377,8 +374,8 @@ rode de novo mais tarde, que ele retoma.
 **Desfazer:** os vetores antigos são substituídos. Para voltar, rode o
 restore do 2A.5 de novo a partir do dump (2A.3 → 2A.5).
 
-Depois, rode outra vez o `mcp_public_check.py` do 2A.9. Agora a busca
-semântica funciona de fato.
+Depois, rode outra vez a [Checagem autenticada](#checagem-autenticada-curl).
+Agora a busca semântica funciona de fato.
 
 **Gate 2A:** loopback 200/401; contagens batem; 100% bge-m3; `ss -lnt` sem
 nada novo em `0.0.0.0`.
@@ -473,8 +470,11 @@ curl -s -o /dev/null -w '%{http_code}\n' -X POST $U/mcp \
 curl -sI http://insta-kb.leodg.dev/healthz | head -1            # 301
 # abuso: 40 requisições rápidas -> a partir de ~21 vem 429
 for i in $(seq 1 40); do curl -s -o /dev/null -w '%{http_code} ' $U/healthz; done; echo
-uv run python scripts/mcp_public_check.py $U/mcp                # TUDO OK
 ```
+
+Depois, a [Checagem autenticada](#checagem-autenticada-curl) com
+`MCP_URL=https://insta-kb.leodg.dev/mcp`: `sessão: ok`, as 2 tools e
+`"ok":true`.
 
 ☁️ Confirme que o token não aparece em log nenhum:
 
@@ -484,6 +484,36 @@ docker logs insta-kb-mcp 2>&1 | grep -ci 'bearer'                            # 0
 ```
 
 **Gate 3:** todos os itens acima conferem.
+
+---
+
+## Checagem autenticada (curl)
+
+Verifica o MCP como o Muse faria: abre a sessão com o token, lista as tools e
+faz uma busca. São só comandos digitados no terminal: nenhum script vai para
+a VPS (ver "Regra" no fim). O token é lido sem eco por `read -s` e chega ao
+curl pelo stdin (`-H @-`), então não aparece na lista de processos nem no
+histórico do shell. A saída mostra só nomes, `ok` e `mode`.
+
+```bash
+MCP_URL=http://127.0.0.1:8849/mcp     # Fase 3: https://insta-kb.leodg.dev/mcp
+read -rsp 'Token do MCP: ' T; echo
+AUTH="Authorization: Bearer $T"; unset T
+J='Content-Type: application/json'; A='Accept: application/json, text/event-stream'
+SID=$(printf '%s\n' "$AUTH" | curl -s -D - -o /dev/null -H @- -H "$J" -H "$A" -X POST "$MCP_URL" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"curl","version":"0"}}}' \
+  | tr -d '\r' | awk -F': ' 'tolower($1)=="mcp-session-id"{print $2}')
+echo "sessão: ${SID:+ok}"                     # vazio = token recusado
+mcp() { printf '%s\n' "$AUTH" | curl -s -H @- -H "$J" -H "$A" -H "mcp-session-id: $SID" -X POST "$MCP_URL" -d "$1"; }
+mcp '{"jsonrpc":"2.0","method":"notifications/initialized"}' >/dev/null
+mcp '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' | grep -o '"name":"[a-z_]*"' | sort -u
+mcp '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"knowledge_search","arguments":{"query":"receita","top_k":3}}}' \
+  | grep -o '"ok":[a-z]*\|"mode":"[a-z]*"' | sort -u
+unset AUTH SID; unset -f mcp
+```
+
+**Esperado:** `sessão: ok`; exatamente `"name":"kb_list_documents"` e
+`"name":"knowledge_search"`; `"mode":"hybrid"` e `"ok":true`.
 
 ---
 
@@ -534,3 +564,14 @@ token antigo deixa de valer na hora.
 ikb down                                   # MCP fora do ar; o Nginx devolve 502
 sudo rm /etc/nginx/conf.d/insta-kb.conf && sudo nginx -t && sudo systemctl reload nginx
 ```
+
+## Regra: nenhum script avulso na VPS
+
+Operação na VPS usa só (a) comandos da CLI do projeto que já estão dentro da
+imagem (`python -m app embed-smoke`, `python -m app reembed`) e (b) comandos
+documentados neste RUNBOOK, digitados no terminal. Nenhum script é copiado
+para a VPS nem versionado para uso pontual. Um script de teste pode existir
+**temporariamente fora do projeto** (por exemplo em `/tmp` no Alienware),
+para validar algo, e depois é apagado: nunca entra no repositório, na imagem
+ou na VPS. O smoke do CI segue a mesma regra: são passos inline no
+`release.yml` ou testes automatizados em `tests/`.
