@@ -34,7 +34,10 @@ logger = logging.getLogger(__name__)
 RABBITMQ_URL = settings.RABBITMQ_URL
 QUEUE = settings.RABBITMQ_QUEUE
 DLQ = f"{QUEUE}.dead"
-CONTROL_QUEUE = "ig.worker.command"
+# Durável: o RabbitMQ 4 recusa fila transitória não exclusiva
+# (`transient_nonexcl_queues`). Nome novo porque `ig.worker.command` já existe
+# como transitória em brokers em uso (redeclarar daria PRECONDITION_FAILED).
+CONTROL_QUEUE = "ig.worker.control"
 MAX_ATTEMPTS = settings.IG_MAX_ATTEMPTS
 
 # Teto de níveis de prioridade do RabbitMQ pra esta fila -- a documentação do
@@ -134,7 +137,7 @@ def declare(channel: Any) -> None:
         },
     )
     channel.queue_declare(queue=DLQ, durable=True)
-    channel.queue_declare(queue=CONTROL_QUEUE, durable=False)
+    channel.queue_declare(queue=CONTROL_QUEUE, durable=True)
 
 
 def publish(channel: Any, message: dict[str, Any], *, priority: int = 0) -> None:
