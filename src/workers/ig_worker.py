@@ -39,9 +39,10 @@ from __future__ import annotations
 
 import json
 import logging
+import sys
 import time
 from collections.abc import Mapping, Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
@@ -55,11 +56,13 @@ from core.contracts import (
     Transcriber,
 )
 from core.knowledge import knowledge
-from core.settings.config import settings
+from core.settings.config import settings, worker_config_errors
 from infra import db
 from infra.instagram import ig_sync
 from infra.llm import client as llm
+from infra.llm import usage
 from infra.queue import queue as ig_queue
+from workers import budget
 from workers.consumer import (
     apply_command,
     pace_after,
@@ -712,6 +715,11 @@ def _default_describe(filepath: str) -> dict[str, Any]:
 
 
 def _default_transcribe(filepath: str) -> dict[str, Any]:
+    if settings.TRANSCRIBER_PROVIDER == "workers_ai":
+        # Nuvem (v2): Whisper remoto, sem GPU nem gpu_lock.
+        from infra.transcriber import remote  # noqa: PLC0415
+
+        return remote.from_settings().transcribe(filepath)
     # Deliberately lazy (PLC0415): faster-whisper is a heavy, GPU-touching
     # dependency; importing it only when a video actually needs transcribing
     # keeps unit tests (which inject fakes for this callable) free of it.
@@ -757,6 +765,8 @@ def _on_work(ch: Any, method: Any, properties: Any, body: bytes) -> None:
         return
 
     message = parsed["message"]
+    if _BUDGET_ON and _budget_blocks(ch, method):
+        return
     force = bool(message.get("force"))
     session = db.get_session()
     try:
@@ -768,6 +778,9 @@ def _on_work(ch: Any, method: Any, properties: Any, body: bytes) -> None:
         safe_ack(ch, method)
         return
 
+    usage.reset_quota_flag()
+    budget.set_current_pk(message.get("ig_pk"))
+    llm.set_burst(budget.is_burst(_queue_depth(ch), settings.LLM_BURST_QUEUE_THRESHOLD))
     res = process_message(
         message,
         deps=ProcessDeps(
@@ -779,6 +792,17 @@ def _on_work(ch: Any, method: Any, properties: Any, body: bytes) -> None:
         ),
     )
     _discard_media(res, message)
+    budget.set_current_pk(None)
+
+    if budget.after_process_action(usage.quota_exhausted(), res["status"]) == "quota":
+        # Quota da conta acabou NO MEIO: a mensagem volta inteira à fila,
+        # sem contar tentativa, e o worker pausa até 00:00 UTC.
+        logger.warning(
+            "quota do Workers AI esgotada em ig_pk=%s -> devolvida à fila",
+            message["ig_pk"],
+        )
+        _requeue_and_pause(ch, method, usage.seconds_until_reset(_now()))
+        return
 
     if res["status"] == "done":
         logger.info(
@@ -798,21 +822,132 @@ def _on_work(ch: Any, method: Any, properties: Any, body: bytes) -> None:
     safe_ack(ch, method)
 
 
+# ---------------------------------------------------------------- budget (v2)
+
+# Ledger/budget só fazem sentido quando algo é pago no Workers AI.
+_BUDGET_ON = "workers_ai" in {
+    settings.LLM_PROVIDER,
+    settings.VISION_PROVIDER,
+    settings.TRANSCRIBER_PROVIDER,
+}
+# Preenchido por run(): pausa o consumo por N segundos (None nos testes).
+_pause_hook: list[Any] = [None]
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _queue_depth(ch: Any) -> int | None:
+    if settings.LLM_BURST_QUEUE_THRESHOLD <= 0:
+        return None
+    try:
+        return int(
+            ch.queue_declare(queue=ig_queue.QUEUE, passive=True).method.message_count
+        )
+    except Exception as exc:
+        logger.warning("não consegui medir a fila (%s)", type(exc).__name__)
+        return None
+
+
+def _requeue_and_pause(ch: Any, method: Any, seconds: float) -> None:
+    """Devolve a entrega à fila SEM contar tentativa e pausa o consumo."""
+    try:
+        ch.basic_nack(method.delivery_tag, requeue=True)
+    except Exception as exc:
+        logger.warning("nack falhou (%s); a entrega volta ao reconectar", exc)
+    hook = _pause_hook[0]
+    if hook is not None:
+        hook(seconds)
+
+
+def _budget_blocks(ch: Any, method: Any) -> bool:
+    """True = budget do dia esgotado: devolveu à fila e pausou."""
+    try:
+        state = budget.today_state(_now())
+    except Exception as exc:
+        # Sem conseguir ler o ledger, seguir sem limite seria arriscar a
+        # quota; parar tudo por um erro de leitura também não. Segue, e alto.
+        logger.error("budget ilegível (%s); seguindo", type(exc).__name__)
+        return False
+    if not state.exhausted:
+        return False
+    logger.warning(
+        "budget diário esgotado (%.0f/%.0f neurons); pausa de %.0fs até 00:00 UTC",
+        state.spent,
+        state.budget,
+        state.seconds_to_reset,
+    )
+    _requeue_and_pause(ch, method, state.seconds_to_reset)
+    return True
+
+
+def _check_config_or_exit() -> None:
+    errors = worker_config_errors(settings)
+    if errors:
+        # Só NOMES de settings, nunca valores.
+        logger.error("configuração do worker incompleta: %s", ", ".join(errors))
+        sys.exit(2)
+
+
+class _Control:
+    """Estado do consumo + comandos start/stop + pausa automática do budget."""
+
+    def __init__(self) -> None:
+        self.state: dict[str, Any] = {
+            "paused": False,
+            "tag": None,
+            "canal": None,
+            "auto_paused": False,
+        }
+
+    def resume_after_budget(self) -> None:
+        # Só retoma se a pausa ainda é a automática (um "stop"/"start" manual
+        # no meio cancela a retomada agendada).
+        if self.state["auto_paused"]:
+            self.state["auto_paused"] = False
+            logger.info(
+                "retomando após o reset do budget: %s",
+                apply_command(self.state, "start"),
+            )
+
+    def pause_for(self, seconds: float) -> None:
+        self.state["auto_paused"] = True
+        apply_command(self.state, "stop")
+        canal = self.state.get("canal")
+        if canal is not None:
+            canal.connection.call_later(
+                max(seconds, 1.0) + _RESUME_MARGIN_SECONDS, self.resume_after_budget
+            )
+
+    def on_control(self, ch: Any, method: Any, properties: Any, body: bytes) -> None:
+        try:
+            command = json.loads(body).get("command", "")
+        except ValueError, TypeError:
+            command = ""
+        if command in {"stop", "start"}:
+            self.state["auto_paused"] = False
+        logger.info("control command: %s", apply_command(self.state, command))
+        safe_ack(ch, method)
+
+
+# Folga depois da meia-noite UTC antes de voltar a consumir.
+_RESUME_MARGIN_SECONDS = 5.0
+
+
 def run() -> None:
     """Daemon main: connect, declare, consume ig.saved + control queue."""
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s"
     )
+    _check_config_or_exit()
+    if _BUDGET_ON:
+        budget.install_recorder()
 
-    state: dict[str, Any] = {"paused": False, "tag": None, "canal": None}
-
-    def on_control(ch: Any, method: Any, properties: Any, body: bytes) -> None:
-        try:
-            command = json.loads(body).get("command", "")
-        except ValueError, TypeError:
-            command = ""
-        logger.info("control command: %s", apply_command(state, command))
-        safe_ack(ch, method)
+    control = _Control()
+    _pause_hook[0] = control.pause_for
+    state = control.state
+    on_control = control.on_control
 
     def consume_once() -> None:
         """Connect and consume until the connection dies; returns on error.

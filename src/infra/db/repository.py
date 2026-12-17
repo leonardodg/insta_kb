@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import re
+from datetime import datetime
 from typing import Any, Literal
 
 from sqlalchemy import cast, create_engine, delete, func, select, text
@@ -23,7 +24,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from core.contracts import CatalogFilters, DocumentDraft, Embedder
 from core.settings.config import settings
-from infra.db.models import Chunk, Document, Embedding
+from infra.db.models import AiUsage, Chunk, Document, Embedding
 
 logger = logging.getLogger(__name__)
 
@@ -473,3 +474,39 @@ def list_documents(
     )
     stmt = stmt.limit(limit).offset(offset)
     return list(session.execute(stmt).scalars().all())
+
+
+def record_ai_usage(session: Session, row: dict[str, Any]) -> None:
+    """Uma linha do ledger (`ai_usage`). `row` traz kind/model/neurons e as
+    contagens; nunca texto ou token. Commita na hora: o consumo já foi
+    pago, não pode se perder num rollback posterior do documento."""
+    session.add(AiUsage(**row))
+    session.commit()
+
+
+def neurons_spent_since(session: Session, since: datetime) -> float:
+    """Soma dos neurons registrados desde `since` (início do dia UTC)."""
+    total = session.execute(
+        select(func.coalesce(func.sum(AiUsage.neurons), 0.0)).where(
+            AiUsage.created_at >= since
+        )
+    ).scalar_one()
+    return float(total)
+
+
+def usage_by_model_since(
+    session: Session, since: datetime
+) -> list[tuple[str, str, int, float]]:
+    """(kind, model, chamadas, neurons) desde `since`, para o relatório."""
+    rows = session.execute(
+        select(
+            AiUsage.kind,
+            AiUsage.model,
+            func.count(AiUsage.id),
+            func.coalesce(func.sum(AiUsage.neurons), 0.0),
+        )
+        .where(AiUsage.created_at >= since)
+        .group_by(AiUsage.kind, AiUsage.model)
+        .order_by(AiUsage.kind, AiUsage.model)
+    ).all()
+    return [(str(k), str(m), int(n), float(t)) for k, m, n, t in rows]
