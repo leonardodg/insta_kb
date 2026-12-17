@@ -1134,7 +1134,7 @@ lista os nomes.
 ☁️
 
 ```bash
-ikb --profile admin run --rm admin python -m app usage
+ikb --profile worker run --rm --no-deps worker python -m app usage   # lê o worker.env: mostra o budget real
 ikb logs --since 1h worker | grep -E 'budget|quota|fallback' || echo "sem eventos"
 ```
 
@@ -1176,7 +1176,8 @@ modelos (2A.2) e ☁️:
 
 ```bash
 sudo install -m 644 "$IKB/systemd/insta-kb-sync.service" "$IKB/systemd/insta-kb-sync.timer" /etc/systemd/system/
-sudo sed -i "s/<usuario-do-deploy>/$USER/" /etc/systemd/system/insta-kb-sync.service
+sudo sed -i "s/<usuario-do-deploy>/$USER/; s#<pasta-do-projeto>#$IKB#g" /etc/systemd/system/insta-kb-sync.service
+grep -E "^(User|WorkingDirectory|ExecStart)=" /etc/systemd/system/insta-kb-sync.service   # sem <...>; caminhos = $IKB
 sudo systemd-analyze verify /etc/systemd/system/insta-kb-sync.timer
 sudo systemctl daemon-reload && sudo systemctl enable --now insta-kb-sync.timer
 systemctl list-timers insta-kb-sync.timer
