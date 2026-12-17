@@ -490,3 +490,113 @@ def sync_saved_posts(
         "descartados": descartados,
         "total": total,
     }
+
+
+# ---------------------------------------------------------------- incremental (v2)
+
+
+def _collections_ordered(client: Any) -> list[tuple[str, str | None]]:
+    """(collection_pk, nome) com as NOMEADAS primeiro e a catch-all por último
+    -- mesmo motivo de `saved_posts_by_collection`."""
+    cols = list(client.collections())
+
+    def eh_catch_all(col: Any) -> bool:
+        return getattr(col, "type", "") == "ALL_MEDIA_AUTO_COLLECTION"
+
+    out: list[tuple[str, str | None]] = []
+    for col in sorted(cols, key=eh_catch_all):
+        nome = None if eh_catch_all(col) else (getattr(col, "name", "") or None)
+        out.append((str(col.id), nome))
+    return out
+
+
+def _scan_collection_incremental(
+    client: Any,
+    col: tuple[str, str | None],
+    *,
+    known: set[str],
+    vistos: set[str],
+    limits: tuple[int, int],
+) -> tuple[list[dict[str, Any]], int, str]:
+    """Pagina uma coleção do mais recente para o mais antigo e PARA quando
+    encontra `stop_after` ig_pk já conhecidos SEGUIDOS (no banco), ou no
+    limite de páginas. Devolve (novas, páginas lidas, motivo da parada).
+
+    Post publicado nesta mesma rodada (outra coleção) é neutro: não publica
+    de novo e não conta para a parada -- senão uma leva grande salva numa
+    coleção nomeada faria a catch-all parar cedo e perder os soltos."""
+    collection_pk, nome = col
+    stop_after, max_pages = limits
+    novas: list[dict[str, Any]] = []
+    seguidos = 0
+    max_id = ""
+    for pagina in range(1, max_pages + 1):
+        medias, max_id = client.collection_medias_v1_chunk(collection_pk, max_id)
+        entradas = [{"media": m, "collection_name": nome} for m in medias]
+        for msg in to_messages(entradas):
+            pk = msg["ig_pk"]
+            if pk in known:
+                seguidos += 1
+                if seguidos >= stop_after:
+                    return novas, pagina, "known"
+                continue
+            if pk in vistos:
+                continue
+            seguidos = 0
+            novas.append(msg)
+            vistos.add(pk)
+        if not max_id:
+            return novas, pagina, "end"
+    return novas, max_pages, "max_pages"
+
+
+def sync_saved_incremental(
+    client: Any,
+    *,
+    existing_pks: set[str],
+    publish_fn: Callable[[dict[str, Any]], None],
+    stop_after_known: int,
+    max_pages: int,
+) -> dict[str, Any]:
+    """Sync diário (v2): só o que foi salvo desde a última vez.
+
+    Ao contrário de `sync_saved_posts` (lista TUDO), lê cada coleção página
+    a página e para no primeiro trecho de posts já conhecidos. Uma rodada
+    típica custa 1 página por coleção -- poucas requisições ao Instagram.
+    """
+    if stop_after_known < 1 or max_pages < 1:
+        raise ValueError("stop_after_known e max_pages precisam ser >= 1")
+    vistos: set[str] = set()
+    colecoes: list[dict[str, Any]] = []
+    publicados = 0
+    for collection_pk, nome in _collections_ordered(client):
+        try:
+            novas, paginas, motivo = _scan_collection_incremental(
+                client,
+                (collection_pk, nome),
+                known=existing_pks,
+                vistos=vistos,
+                limits=(stop_after_known, max_pages),
+            )
+        except Exception as exc:
+            # Erro de requisição (429, sessão) PARA tudo: insistir nas outras
+            # coleções só aumentaria a punição. O já publicado fica.
+            logger.error("sync incremental interrompido: %s", type(exc).__name__)
+            return {
+                "ok": False,
+                "error": type(exc).__name__,
+                "published": publicados,
+                "collections": colecoes,
+            }
+        for msg in novas:
+            publish_fn(msg)
+        publicados += len(novas)
+        colecoes.append(
+            {
+                "collection": nome or "(todos os salvos)",
+                "published": len(novas),
+                "pages": paginas,
+                "stopped": motivo,
+            }
+        )
+    return {"ok": True, "published": publicados, "collections": colecoes}
