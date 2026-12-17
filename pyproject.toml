@@ -8,19 +8,19 @@ authors = [{ name = "leonardodg", email = "leonardodg@msn.com" }]
 requires-python = ">=3.14,<3.15"
 dependencies = [
     "fastapi[standard]>=0.142.2",
-    "pydantic>=2.13.4",
+    "pydantic>=2.14.4",
     "pydantic-settings>=2.15.0",
     "python-dotenv>=1.2.3",
-    "sqlalchemy>=2.0.0",
-    "psycopg[binary]>=3.2.0",
+    "sqlalchemy>=2.1.10",
+    "psycopg[binary]>=3.3.10",
     "pgvector>=0.3.0",
-    "pika>=1.3.0",
-    "alembic>=1.13.0",
+    "pika>=1.5.1",
+    "alembic>=1.20.1",
     "instagrapi>=3.0.20",
     "httpx>=0.27.0",
     "pyyaml>=6.0.0",
     "pillow>=10.0.0",
-    "yt-dlp>=2024.1.0",
+    "yt-dlp>=2026.12.6",
     "fastmcp>=4.0.11",
 ]
 
@@ -42,7 +42,7 @@ local-gpu = [
     # decode_audio(): 15.1.0/17.1.0/18.0.0/18.1.0 pass; 19.0.0/19.0.1
     # raise TypeError. 18.1.0 = newest release that works. Found live
     # against the real ig-worker, 2026-10-07 -- see docs/HANDOFF.md.
-    "av==18.1.0",
+    "av==18.1.1",
 ]
 
 [project.scripts]

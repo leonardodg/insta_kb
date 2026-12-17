@@ -15,7 +15,7 @@
 ARG PYTHON_IMAGE=python:3.14-slim-trixie@sha256:03d49e06b761277805c529646a538515c22d7b1e2240fc62b704b0e027a2ae2e
 
 # ---------------------------------------------------------------- builder
-FROM ghcr.io/astral-sh/uv:0.12.23@sha256:61d393e44e249f2e4b526b6c7ddcecce245946826e608e11c93ad4f5bba55b21 AS uv
+FROM ghcr.io/astral-sh/uv:0.13.17@sha256:8378047194bd6f361220fb1a9af9cebb3f348ae967f2c7d5997d47fc3dd64fe9 AS uv
 # ffmpeg/ffprobe ESTÁTICOS (só para o alvo worker). O ffmpeg do Debian puxa
 # LLVM/mesa/z3/flite (~600 MB) por filtros que o worker não usa; o estático
 # tem ~100 MB. Build público e reproduzível (github.com/wader/static-ffmpeg),

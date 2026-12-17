@@ -20,13 +20,19 @@ Legenda: 🖥️ = no Alienware (local) · ☁️ = na VPS · 🌐 = painel web.
 
 ## 0. Convenções desta sessão de shell
 
-☁️ Defina as variáveis no início de cada sessão SSH (ajuste os valores; eles
-são descobertos no passo 2A.1 e **não** vão para o Git):
+☁️ Defina as variáveis no início de cada sessão SSH. Os valores reais
+**não** vão para o Git (o repositório é público); descubra cada um assim:
+
+| Variável | O que é | Como descobrir (só leitura) |
+|---|---|---|
+| `IKB` | pasta do deploy | `~/insta-kb` (projetos próprios ficam no home; `~/docker-compose/` é só para stacks de terceiros) |
+| `PG_CONTAINER` | container do Postgres compartilhado | `docker ps --format '{{.Names}}\t{{.Image}}' \| grep -i postgres` (o de imagem `pgvector/pgvector:...`) |
+| `PG_SUPER` | superuser desse Postgres (nome, não senha) | `docker exec <container> sh -c 'echo "$POSTGRES_USER"'` |
 
 ```bash
-export IKB=/opt/insta-kb          # pasta do deploy na VPS
-export PG_CONTAINER=<nome-do-container-do-postgres-compartilhado>
-export PG_SUPER=<superuser-do-postgres-compartilhado>
+export IKB=~/insta-kb                  # pasta do deploy na VPS
+export PG_CONTAINER=<container-do-postgres-compartilhado>
+export PG_SUPER=<superuser-impresso-acima>
 cd "$IKB" 2>/dev/null || true
 ```
 
@@ -36,6 +42,9 @@ evitando uma stack duplicada):
 ```bash
 alias ikb='docker compose -p insta_kb -f "$IKB/compose.yml" --env-file "$IKB/state/current.env"'
 ```
+
+O arquivo enviado no 2A.2 chama `compose.yml`; mantenha esse nome (o alias
+depende dele).
 
 ---
 
@@ -78,12 +87,14 @@ docker exec "$PG_CONTAINER" psql -U "$PG_SUPER" -d postgres -Atc \
   "select 1 from pg_database where datname='insta_kb'" | grep -q 1 && echo "JÁ EXISTE insta_kb" || echo "insta_kb livre"
 ```
 
-🖥️ Compare com a origem (Postgres local do insta_kb):
+🖥️ **No seu PC, não na VPS:** compare com a origem (Postgres local do insta_kb):
 
 ```bash
-docker exec insta-kb-postgres psql -U kb -d knowledge -Atc "show server_version"
-docker exec insta-kb-postgres psql -U kb -d knowledge -Atc \
-  "select extversion from pg_extension where extname='vector'"
+# usuário e banco vêm do env do container (nenhuma senha aparece)
+docker exec insta_kb_devcontainer-postgres-1 sh -c \
+  'psql -U "${POSTGRES_USER:-kb}" -d "${POSTGRES_DB:-knowledge}" -Atc "show server_version"'
+docker exec insta_kb_devcontainer-postgres-1 sh -c \
+  'psql -U "${POSTGRES_USER:-kb}" -d "${POSTGRES_DB:-knowledge}" -Atc "select extversion from pg_extension where extname = \$\$vector\$\$"'
 ```
 
 **Esperado:**
@@ -126,7 +137,7 @@ scp -r deploy/oracle <usuario>@<vps>:/tmp/insta-kb-deploy
 ☁️
 
 ```bash
-sudo install -d -o "$USER" -g "$USER" -m 750 "$IKB" "$IKB/state"
+install -d -m 750 "$IKB" "$IKB/state"   # no seu home: sem sudo
 cp -r /tmp/insta-kb-deploy/. "$IKB/" && rm -rf /tmp/insta-kb-deploy
 ls "$IKB"                          # compose.yml RUNBOOK.md app.env.example ... nginx/ sql/
 ```
@@ -151,14 +162,30 @@ docker exec -i "$PG_CONTAINER" psql -U "$PG_SUPER" -d postgres -v ON_ERROR_STOP=
 
 Senhas: gere **duas** com `openssl rand -hex 32` (só `0-9a-f`, nada a
 escapar na URL) e guarde no gerenciador de senhas. Defina-as pelo prompt do
-`\password` (não ecoa; o psql envia só o hash SCRAM):
+`\password` (não ecoa; o psql envia só o hash SCRAM).
+
+**Não cole este passo como bloco.** Primeiro abra o psql (só esta linha):
 
 ```bash
 docker exec -it "$PG_CONTAINER" psql -U "$PG_SUPER" -d postgres
-# dentro do psql:
+```
+
+Com o prompt `postgres=#` na tela, digite **uma linha por vez** e espere o
+psql pedir a senha (`Enter new password for user "insta_kb":` e depois
+`Enter it again:`) antes da próxima:
+
+```text
 \password insta_kb
 \password insta_kb_ro
 \q
+```
+
+Confira (mostra só se a senha existe, nunca o valor):
+
+```bash
+docker exec "$PG_CONTAINER" psql -U "$PG_SUPER" -d postgres -Atc \
+  "select rolname, rolpassword is not null from pg_authid where rolname like 'insta_kb%' order by 1"
+# esperado: insta_kb|t  e  insta_kb_ro|t
 ```
 
 **Esperado:** `CREATE ROLE` ×2, `ALTER ROLE` ×3, `CREATE DATABASE`,
@@ -221,13 +248,19 @@ Depois de conferido: `rm /tmp/insta_kb.dump` (o original segue no Alienware e no
 **Por quê:** a imagem não tem nenhum segredo; eles entram como variáveis de
 ambiente lidas de arquivos com modo 600 que só existem na VPS.
 
-**Token do Muse** 🖥️ (no Alienware, sem gravar no histórico):
+**Token do Muse** 🖥️ (no Alienware). O token nasce numa variável e nunca
+passa por um prompt invisível (colar ali falha sem aviso e gera o hash de
+outra coisa):
 
 ```bash
-openssl rand -hex 32            # copie para o gerenciador de senhas e para o Muse (Fase 4)
-read -rs T && printf %s "$T" | sha256sum | cut -d' ' -f1; unset T
-# cole o token no prompt invisível; a saída é o HASH (pode ir para a VPS)
+T=$(openssl rand -hex 32)
+printf '%s' "$T" | wl-copy                        # cole no gerenciador de senhas (Muse usa na Fase 4)
+printf '%s' "$T" | sha256sum | cut -d' ' -f1      # HASH: é ele que vai para o app.env
+wl-copy --clear; unset T
 ```
+
+Conferência na VPS depois de subir o MCP:
+`docker exec insta-kb-mcp printenv MCP_AUTH_TOKEN_SHA256 | cut -c1-8` = início do hash.
 
 **Token de produção do Workers AI** 🌐 (Cloudflare → *My Profile → API
 Tokens → Create Token*, template **Workers AI**):
@@ -387,14 +420,28 @@ nada novo em `0.0.0.0`.
 Gate de saída: HTTPS válido; 401 sem token; 404 fora de `/mcp` e `/healthz`;
 429 em abuso.
 
-### 3.1 DNS
+Desenho: igual aos outros sites da VPS. O DNS fica **com proxy da
+Cloudflare** (nuvem laranja) e a porta 443 da VPS só aceita as faixas da
+Cloudflare. O vhost lê o IP real do cliente no `CF-Connecting-IP` (bloco
+`set_real_ip_from` da etapa 2), então o limite por IP continua valendo por
+cliente. Os vhosts seguem o padrão `sites-available/` + link em
+`sites-enabled/`.
 
-🌐 No DNS de `leodg.dev`, crie um registro `A` para `insta-kb` apontando para
-o IP público da VPS. Se o DNS estiver na Cloudflare, deixe **DNS only**
-(nuvem cinza): com o proxy ligado, o Nginx veria IPs da Cloudflare e o limite
-por IP pararia de funcionar.
+> **Atualização:** o Bot Fight Mode da Cloudflare bloqueia o Muse (403) e
+> não aceita exceção no plano Free. Depois da 3.5, siga a **Fase 3B**: só o
+> insta-kb sai do proxy (DNS only) e é atendido direto na 443; os outros
+> sites continuam só via Cloudflare.
 
-🖥️ `dig +short insta-kb.leodg.dev` → o IP da VPS.
+### 3.1 DNS e Cloudflare
+
+🌐 No DNS de `leodg.dev` (Cloudflare), crie um registro `A` para `insta-kb`
+com o IP público da VPS (☁️ `curl -4 -s https://ifconfig.me`), **proxy
+ligado** (nuvem laranja). Em *SSL/TLS → Overview*, o modo do domínio deve
+ser **Full (strict)**.
+
+🖥️ `dig +short insta-kb.leodg.dev @1.1.1.1` → IPs da Cloudflare
+(`104.x`/`172.x`), não o da VPS. Se aparecer `185.199.108–111.153`, o
+registro está apontando para o GitHub Pages: corrija o IP.
 **Desfazer:** apagar o registro.
 
 ### 3.2 Etapa 1: só porta 80, para o desafio ACME
@@ -402,65 +449,76 @@ por IP pararia de funcionar.
 **Por quê:** o bloco 443 aponta para um certificado que ainda não existe. Se
 ele entrar agora, o `nginx -t` falha e o reload derruba **todos** os sites.
 
-☁️
+☁️ Confira antes que `sites-enabled/` só tem links para **arquivos** (um
+link para uma pasta quebra o `nginx -t`):
+
+```bash
+grep -n include /etc/nginx/nginx.conf        # conf.d/*.conf e sites-enabled/*
+ls -l /etc/nginx/sites-enabled/              # nenhum "-> /etc/nginx/sites-available/" (pasta)
+sudo nginx -t                                # tem de passar ANTES de mexer
+```
 
 ```bash
 sudo install -d -m 755 /var/www/certbot
-sudo cp "$IKB/nginx/insta-kb-limits.conf" /etc/nginx/conf.d/insta-kb-limits.conf
-sudo cp "$IKB/nginx/insta-kb.stage1-http.conf" /etc/nginx/conf.d/insta-kb.conf
+sudo cp "$IKB/nginx/insta-kb-limits.conf"     /etc/nginx/sites-available/insta-kb-limits.conf
+sudo cp "$IKB/nginx/insta-kb.stage1-http.conf" /etc/nginx/sites-available/insta-kb.conf
+sudo ln -s /etc/nginx/sites-available/insta-kb-limits.conf /etc/nginx/sites-enabled/insta-kb-limits.conf
+sudo ln -s /etc/nginx/sites-available/insta-kb.conf        /etc/nginx/sites-enabled/insta-kb.conf
 sudo nginx -t && sudo systemctl reload nginx
 curl -s -o /dev/null -w '%{http_code}\n' http://insta-kb.leodg.dev/   # esperado: 404
 ```
 
-Ajuste o destino se o seu Nginx usar `sites-available`/`sites-enabled` em
-vez de `conf.d`. O `insta-kb-limits.conf` precisa ficar num arquivo incluído
-no contexto `http`.
-
 **Esperado:** `syntax is ok`, `test is successful`, `404`.
-**Desfazer:** `sudo rm /etc/nginx/conf.d/insta-kb.conf /etc/nginx/conf.d/insta-kb-limits.conf && sudo nginx -t && sudo systemctl reload nginx`.
+**Desfazer:** `sudo rm /etc/nginx/sites-enabled/insta-kb.conf /etc/nginx/sites-enabled/insta-kb-limits.conf && sudo nginx -t && sudo systemctl reload nginx`
+(use `rm` só no **link**; nunca `rm -r` nem barra no fim).
 
 ### 3.3 Certificado
 
-**Por quê:** o modo `--webroot` não mexe na configuração do Nginx. A
-renovação usa o timer do próprio Certbot, que já existe se os outros sites
-usam Certbot; isso não é deploy automático.
+**Por quê:** o modo `--webroot` não mexe na configuração do Nginx (o
+`certbot --nginx` reescreveria o vhost e brigaria com a etapa 2). A
+renovação usa o timer do próprio Certbot; isso não é deploy automático.
 
-☁️
+☁️ Primeiro o ensaio (não conta no limite de 5 falhas/hora do Let's Encrypt):
 
 ```bash
 certbot --version
+sudo certbot certonly --webroot -w /var/www/certbot -d insta-kb.leodg.dev --dry-run
 sudo certbot certonly --webroot -w /var/www/certbot -d insta-kb.leodg.dev \
   --deploy-hook "systemctl reload nginx"
 sudo certbot renew --dry-run --cert-name insta-kb.leodg.dev
 ```
 
-**Esperado:** `Successfully received certificate`; `dry run` sem falhas.
+**Esperado:** `The dry run was successful`; `Successfully received
+certificate`; renovação em ensaio sem falhas.
 **Desfazer:** `sudo certbot delete --cert-name insta-kb.leodg.dev`.
 
 ### 3.4 Etapa 2: HTTPS e proxy para o MCP
 
 **Por quê:** abre só `/mcp` e `/healthz`. Todo o resto responde 404. Os
-limites por IP ficam dentro dos `location`, sem afetar outros sites.
-
-☁️ Se o `nginx -v` do 2A.1 for **menor que 1.25.1**, edite a cópia antes:
-apague a linha `http2 on;` e troque `listen 443 ssl;` por
-`listen 443 ssl http2;` (o mesmo para `[::]:443`).
+limites por IP ficam dentro dos `location`, sem afetar outros sites. O
+arquivo já usa `listen 443 ssl http2;`, que funciona no nginx 1.24.
 
 ```bash
-sudo cp "$IKB/nginx/insta-kb.stage2-https.conf" /etc/nginx/conf.d/insta-kb.conf
+sudo cp "$IKB/nginx/insta-kb.stage2-https.conf" /etc/nginx/sites-available/insta-kb.conf
 sudo nginx -t && sudo systemctl reload nginx
 ```
 
+O link em `sites-enabled/` é o mesmo da etapa 1. **Não** copie para
+`conf.d/`: dois arquivos com o mesmo `server_name` geram `conflicting
+server name` e só um deles vale.
+
 **Desfazer:** voltar para a etapa 1:
-`sudo cp "$IKB/nginx/insta-kb.stage1-http.conf" /etc/nginx/conf.d/insta-kb.conf && sudo nginx -t && sudo systemctl reload nginx`.
+`sudo cp "$IKB/nginx/insta-kb.stage1-http.conf" /etc/nginx/sites-available/insta-kb.conf && sudo nginx -t && sudo systemctl reload nginx`.
 
 ### 3.5 Testes de fora
 
-🖥️
+🖥️ Num terminal **novo** (se um comando não imprimir nada, nem `000`, o
+terminal está com a saída quebrada; `echo teste` confirma):
 
 ```bash
 U=https://insta-kb.leodg.dev
 curl -s -w ' %{http_code}\n' $U/healthz                         # {"status":"ok"} 200
+curl -sI $U/healthz | grep -i '^server'                         # server: cloudflare
 curl -s -o /dev/null -w '%{http_code}\n' $U/                    # 404
 curl -s -o /dev/null -w '%{http_code}\n' $U/docs                # 404
 curl -s -o /dev/null -w '%{http_code}\n' -X POST $U/mcp \
@@ -468,8 +526,15 @@ curl -s -o /dev/null -w '%{http_code}\n' -X POST $U/mcp \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"curl","version":"0"}}}'
 # esperado: 401
 curl -sI http://insta-kb.leodg.dev/healthz | head -1            # 301
-# abuso: 40 requisições rápidas -> a partir de ~21 vem 429
+# abuso: 40 requisições rápidas no /healthz (burst 5) -> a partir da ~7ª vem 429,
+# com um 200 a cada ~1 s (taxa de 60/min). No /mcp o burst é 20.
 for i in $(seq 1 40); do curl -s -o /dev/null -w '%{http_code} ' $U/healthz; done; echo
+```
+
+☁️ Confirme que o Nginx vê o **seu** IP, não o da Cloudflare:
+
+```bash
+sudo tail -3 /var/log/nginx/insta-kb.access.log | cut -d' ' -f1   # seu IP de casa, não 104.x/172.x/162.158.x
 ```
 
 Depois, a [Checagem autenticada](#checagem-autenticada-curl) com
@@ -487,6 +552,305 @@ docker logs insta-kb-mcp 2>&1 | grep -ci 'bearer'                            # 0
 
 ---
 
+## Fase 3B — insta-kb direto na 443, fora do proxy da Cloudflare
+
+**Por quê:** com a nuvem laranja, o **Bot Fight Mode** da Cloudflare (plano
+Free) responde 403 ao Muse antes de a chamada chegar à VPS. Ele não pode
+ser pulado por regra de WAF (roda fora do Ruleset Engine), e desligá-lo
+afetaria todos os sites de `leodg.dev`. O MCP continua na porta padrão
+**443**: só o registro `insta-kb` vira **DNS only** (nuvem cinza) e passa
+a ser atendido direto pela VPS.
+
+**O ponto delicado:** hoje quem garante que os outros sites só recebem
+tráfego da Cloudflare é o **ufw** (443 liberada só para as faixas dela). O
+ufw filtra por IP e porta, não pelo nome do site; para o insta-kb atender
+clientes diretos, a 443 precisa abrir para todos. Então essa garantia muda
+de lugar e passa para **dentro do Nginx**: cada bloco 443 dos outros sites
+inclui `snippets/somente-cloudflare.conf`, que fecha (código 444, sem
+resposta) qualquer conexão que não venha da Cloudflare, da VPN ou das redes
+Docker. A lista é a mesma do ufw. O teste usa `$realip_remote_addr` (o IP
+da conexão), então um header `CF-Connecting-IP`/`X-Forwarded-For` falso não
+fura o bloqueio, mesmo em site que usa `set_real_ip_from`.
+
+**Ordem pensada para não abrir nada antes da hora:** (1) inventário, (2)
+backup do Nginx, (3) proteção dos outros sites no Nginx (sem efeito ainda,
+porque o ufw continua fechado), (4) vhost do insta-kb na etapa 3, (5) ufw,
+(6) teste direto no IP, (7) DNS cinza, (8) testes.
+
+### Compensações de segurança (por que a exposição direta é aceitável)
+
+| Risco da exposição direta | Compensação |
+|---|---|
+| Sem WAF/anti-bot da Cloudflare na frente do MCP | O MCP é **somente leitura**, com 2 tools, e só responde com **Bearer**. A VPS guarda só o SHA-256 do token (256 bits aleatórios; comparação em tempo constante). Força bruta é inviável. |
+| Abuso e volume | Limite **por IP** no Nginx (60/min, burst 20 no `/mcp` e 5 no `/healthz`; 10 conexões simultâneas), limite **por token** na aplicação (`MCP_PUBLIC_RATE_PER_MIN`), corpo de no máximo 64 KB e timeouts curtos. Sem a Cloudflare, o IP no log e no limite é o **real** do cliente. |
+| Clientes insistentes (scanner, token errado em loop) | **fail2ban** (opcional, 3B.10): 20 respostas 401/429 em 10 min dão ban de 1 h, **só na 443**. É um complemento: o limite do Nginx já segura a taxa, e o ban só tira o cliente da fila. |
+| **IP de origem da VPS fica público** (o DNS cinza mostra o IP) | Nos outros sites nada muda para quem passa pela Cloudflare, e uma conexão direta neles recebe 444 (o `somente-cloudflare.conf` reproduz no Nginx a regra que estava no ufw). A porta 80 já era aberta para todos antes desta fase (o ufw libera a 80), então ela não piora. SSH, Postgres (`127.0.0.1:5434`) e MCP (`127.0.0.1:8849`) continuam fora da internet. Ataque volumétrico direto ao IP perde a proteção da Cloudflare: aceito para um serviço pessoal; se acontecer, o rollback (3B.11) devolve tudo para trás da Cloudflare em minutos. |
+| Token em log | O `access_log` usa o formato `combined`, que **não** grava o header `Authorization`; a aplicação também não loga o token. Conferência no 3B.8 (`grep -c` = 0). |
+| Certificado | O Let's Encrypt atual continua valendo (o certificado não depende do proxy). A renovação usa o desafio HTTP na porta 80, que agora chega direto à VPS; ensaio no 3B.9. TLS 1.2/1.3 e HSTS no vhost. Expiração vigiada pelo Uptime Kuma (5A). |
+| Esquecer o snippet num site novo | Regra: **todo vhost novo na 443, exceto o insta-kb, inclui `somente-cloudflare.conf`**. A conferência do 3B.3 (lista de vhosts 443 sem o snippet) vale rodar sempre que um site for criado. |
+
+### 3B.1 Inventário (só leitura)
+
+☁️
+
+```bash
+sudo nginx -t                                                  # tem de passar ANTES de qualquer mudança
+ls /etc/nginx/snippets/ 2>/dev/null || echo "sem pasta snippets"
+ls -l /etc/nginx/sites-enabled/ /etc/nginx/conf.d/             # o que está ATIVO (links e arquivos)
+# vhosts ATIVOS com bloco 443 (recebem o snippet; o insta-kb NÃO). Só os
+# ativos: backups (.bak, -old) em sites-available ficam intocados.
+for f in /etc/nginx/sites-enabled/* /etc/nginx/conf.d/*.conf; do [ -e "$f" ] && readlink -f "$f"; done \
+  | sort -u | xargs -r sudo grep -l -E 'listen\s+(([0-9.]+|\[::\]):)?443\b' | grep -v -E 'insta-kb|origem-cloudflare'
+# algum já usa geo/allow/deny/real_ip? (só para saber; o snippet convive com eles)
+sudo grep -n -E 'geo |allow |deny |set_real_ip_from|real_ip_header' /etc/nginx/sites-available/* /etc/nginx/conf.d/* | grep -v insta-kb
+sudo nginx -T 2>/dev/null | grep -n -E 'listen .*443.*default_server'   # padrão da 443 ATIVO (vazio = o 1º bloco 443 carregado)
+sudo ufw status numbered | grep -E '\b(80|443)\b'
+which fail2ban-client && sudo fail2ban-client version || echo "fail2ban não instalado"
+```
+
+**Esperado:** `test is successful` e a lista de vhosts 443 **ativos**
+(caminhos reais, já resolvidos dos links). Anote quantos são (N): o 3B.3
+confere que todos receberam o snippet. Se o ufw tiver faixas na 443 que não
+estão em `origem-cloudflare.conf`, acrescente-as lá antes do 3B.3.
+**PARE se:** o `nginx -t` falhar (corrija antes; nada aqui pode piorar um
+Nginx que já está quebrado).
+**Desfazer:** nada (só leitura).
+
+### 3B.2 Backup do Nginx
+
+**Por quê:** o 3B.3 edita os vhosts dos outros sites. Com o backup, o
+rollback é um comando.
+
+☁️
+
+```bash
+sudo tar -C /etc -czf "$IKB/state/nginx-antes-3b.tgz" nginx
+sudo tar -tzf "$IKB/state/nginx-antes-3b.tgz" | head -3        # nginx/ ...
+```
+
+**Desfazer:** nada (só cria o arquivo).
+
+### 3B.3 Proteção dos outros sites dentro do Nginx
+
+**Por quê:** reproduz no Nginx a regra "só Cloudflare" do ufw, site a
+site, **antes** de abrir a 443. Enquanto o ufw estiver fechado, isso não
+muda nada para ninguém (só a Cloudflare chega na 443 hoje).
+
+🖥️ Envie os arquivos (do commit revisado):
+
+```bash
+scp deploy/oracle/nginx/origem-cloudflare.conf deploy/oracle/nginx/snippets/somente-cloudflare.conf \
+  deploy/oracle/nginx/insta-kb.stage3-direto.conf ubuntu@<host-da-vps>:/tmp/
+```
+
+☁️ A variável (contexto `http`) e o snippet:
+
+```bash
+cp /tmp/origem-cloudflare.conf /tmp/somente-cloudflare.conf /tmp/insta-kb.stage3-direto.conf "$IKB/nginx/"
+sudo cp /tmp/origem-cloudflare.conf /etc/nginx/sites-available/origem-cloudflare.conf
+sudo ln -s /etc/nginx/sites-available/origem-cloudflare.conf /etc/nginx/sites-enabled/origem-cloudflare.conf
+sudo install -d -m 755 /etc/nginx/snippets
+sudo cp /tmp/somente-cloudflare.conf /etc/nginx/snippets/somente-cloudflare.conf
+sudo nginx -t                                                  # ainda sem uso: só define a variável
+```
+
+☁️ Inclua o snippet nos blocos 443 dos **outros** sites. O `sed` insere a
+linha logo depois de cada `listen ... 443` **IPv4** (um por bloco), só nos
+arquivos **ativos** (links de `sites-enabled/` resolvidos para o arquivo
+real, mais `conf.d/`), **exceto** os do insta-kb. O `readlink -f` importa:
+`sed -i` num link trocaria o link por uma cópia.
+
+```bash
+ALVOS=$(for f in /etc/nginx/sites-enabled/* /etc/nginx/conf.d/*.conf; do [ -e "$f" ] && readlink -f "$f"; done \
+  | sort -u | xargs -r sudo grep -l -E 'listen\s+(([0-9.]+|\[::\]):)?443\b' | grep -v -E 'insta-kb|origem-cloudflare')
+echo "$ALVOS"                                                  # a mesma lista (N) do 3B.1
+for f in $ALVOS; do
+  sudo grep -q 'somente-cloudflare.conf' "$f" && { echo "já tem: $f"; continue; }
+  sudo sed -i -E '/^\s*listen\s+([0-9.]+:)?443\b/a\    include /etc/nginx/snippets/somente-cloudflare.conf;' "$f"
+  echo "ok: $f"
+done
+```
+
+Confira (todo bloco 443 tem de ter o snippet):
+
+```bash
+for f in $ALVOS; do
+  printf '%-60s blocos443=%s snippet=%s\n' "$f" \
+    "$(sudo grep -c -E '^\s*listen\s+([0-9.]+:)?443\b' "$f")" "$(sudo grep -c somente-cloudflare.conf "$f")"
+done
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+**Esperado:** em cada linha, `blocos443` = `snippet` (o `listen` IPv6
+`[::]:443` não conta: o snippet vale para o bloco inteiro). `test is
+successful`. Os sites seguem abrindo normalmente pelo navegador (via
+Cloudflare). Se algum arquivo tiver um bloco 443 só com `listen [::]:443`,
+inclua a linha à mão com `sudo nano` dentro desse `server { }`.
+**Desfazer:** `sudo tar -C /etc -xzf "$IKB/state/nginx-antes-3b.tgz" && sudo nginx -t && sudo systemctl reload nginx`.
+
+### 3B.4 Vhost do insta-kb: etapa 3 (direto)
+
+**Por quê:** mesmo vhost da etapa 2, sem o bloco `real_ip` (sem
+Cloudflare, o IP da conexão já é o real) e **sem** o snippet. Porta 80 só
+para o Certbot e redirecionamento.
+
+☁️
+
+```bash
+sudo cp /tmp/insta-kb.stage3-direto.conf /etc/nginx/sites-available/insta-kb.conf
+rm -f /tmp/origem-cloudflare.conf /tmp/somente-cloudflare.conf /tmp/insta-kb.stage3-direto.conf
+sudo grep -c -E '^\s*(set_real_ip_from|include .*somente-cloudflare)' /etc/nginx/sites-available/insta-kb.conf   # 0
+sudo nginx -t && sudo systemctl reload nginx
+curl -s -w ' %{http_code}\n' --resolve insta-kb.leodg.dev:443:127.0.0.1 https://insta-kb.leodg.dev/healthz   # 200
+```
+
+**Desfazer:** `sudo cp "$IKB/nginx/insta-kb.stage2-https.conf" /etc/nginx/sites-available/insta-kb.conf && sudo nginx -t && sudo systemctl reload nginx`.
+
+### 3B.5 Firewall da VPS (ufw): 443 para todos
+
+**Por quê:** só assim um cliente fora da Cloudflare chega à 443. As regras
+antigas por faixa da Cloudflare ficam (inofensivas) para o rollback ser
+simples.
+
+☁️
+
+```bash
+sudo ufw allow proto tcp to any port 443 comment 'insta-kb direto (Fase 3B)'
+sudo ufw status numbered | grep -E '443.*Anywhere'           # 443 ALLOW IN Anywhere (v4 e v6)
+```
+
+**Desfazer:** `sudo ufw delete allow proto tcp to any port 443`.
+
+🌐 **Oracle:** confira a regra de entrada da 443 na Security List ou no NSG
+da instância (onde estiver a regra da 80). Se a origem não for `0.0.0.0/0`,
+adicione uma Ingress Rule TCP, origem `0.0.0.0/0`, destino `443`
+(descrição `insta-kb direto`). O teste do 3B.6 mostra se falta.
+
+### 3B.6 Teste direto no IP (ainda com a nuvem laranja)
+
+🖥️ O `--resolve` pula o DNS e vai direto na VPS:
+
+```bash
+IP=<ip-da-vps>
+curl -s -w ' %{http_code}\n' --resolve insta-kb.leodg.dev:443:$IP https://insta-kb.leodg.dev/healthz
+# esperado: {"status":"ok"} 200
+curl -s -o /dev/null -w '%{http_code}\n' --resolve <outro-site>.leodg.dev:443:$IP https://<outro-site>.leodg.dev/; echo "exit=$?"
+# esperado: 000 e exit 52 ou 92 (conexão fechada pelo 444) -- NUNCA a página do site
+curl -s -o /dev/null -w '%{http_code}\n' https://<outro-site>.leodg.dev/
+# esperado: o código normal do site (pela Cloudflare)
+```
+
+**PARE se:** o outro site responder direto pelo IP (o snippet faltou nele:
+volte ao 3B.3) ou o insta-kb der `000` por timeout (falta a regra da
+Oracle ou do ufw).
+
+### 3B.7 DNS: nuvem cinza só no insta-kb
+
+🌐 Cloudflare → DNS → registro `A` `insta-kb` → **DNS only** (nuvem cinza),
+mesmo IP. Os outros registros continuam laranja.
+
+🖥️
+
+```bash
+dig +short insta-kb.leodg.dev @1.1.1.1      # <ip-da-vps> (não 104.x/172.x)
+```
+
+Cache local mostrando IP da Cloudflare: espere até 5 min ou `resolvectl flush-caches`.
+**Desfazer:** voltar a nuvem para laranja.
+
+### 3B.8 Testes de fora
+
+🖥️ Num terminal novo:
+
+```bash
+U=https://insta-kb.leodg.dev
+curl -s -w ' %{http_code}\n' $U/healthz                         # {"status":"ok"} 200
+curl -sI $U/healthz | grep -i '^server'                         # server: nginx (não cloudflare)
+curl -s -o /dev/null -w '%{http_code}\n' $U/                    # 404
+curl -s -o /dev/null -w '%{http_code}\n' $U/docs                # 404
+curl -s -o /dev/null -w '%{http_code}\n' -X POST $U/mcp \
+  -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"curl","version":"0"}}}'
+# esperado: 401
+curl -sI http://insta-kb.leodg.dev/healthz | head -1            # 301
+for i in $(seq 1 40); do curl -s -o /dev/null -w '%{http_code} ' $U/healthz; done; echo   # 429 a partir da ~7ª
+```
+
+☁️ IP real no log e nada de token:
+
+```bash
+sudo tail -3 /var/log/nginx/insta-kb.access.log | cut -d' ' -f1             # seu IP de casa
+sudo grep -c -i 'authorization\|bearer' /var/log/nginx/insta-kb.access.log   # 0
+docker logs insta-kb-mcp 2>&1 | grep -ci 'bearer'                            # 0
+```
+
+Depois, a [Checagem autenticada](#checagem-autenticada-curl) com
+`MCP_URL=https://insta-kb.leodg.dev/mcp`. 🌐 No Muse, o endpoint **não
+muda**: `https://insta-kb.leodg.dev/mcp`, mesmo token. Se ele ainda receber
+403 com `server: cloudflare`, é o DNS em cache do lado dele (até 5 min).
+
+### 3B.9 Renovação do certificado
+
+☁️
+
+```bash
+sudo certbot renew --dry-run --cert-name insta-kb.leodg.dev
+```
+
+**Esperado:** `Congratulations, all simulated renewals succeeded` (desafio
+HTTP na porta 80, agora direto na VPS).
+
+### 3B.10 fail2ban (opcional, depois do Muse estável)
+
+**Por quê:** complemento ao limite do Nginx contra clientes insistentes.
+Bane só a 443, e só IPs diretos (quem usa os outros sites chega com IP da
+Cloudflare e nunca é banido). Os arquivos estão em `deploy/oracle/fail2ban/`.
+
+🖥️ `scp deploy/oracle/fail2ban/filter.d/insta-kb.conf deploy/oracle/fail2ban/jail.d/insta-kb.local ubuntu@<host-da-vps>:/tmp/`
+
+☁️
+
+```bash
+sudo apt-get install -y fail2ban                    # se o 3B.1 mostrou "não instalado"
+sudo cp /tmp/insta-kb.conf  /etc/fail2ban/filter.d/insta-kb.conf
+sudo cp /tmp/insta-kb.local /etc/fail2ban/jail.d/insta-kb.local
+rm /tmp/insta-kb.conf /tmp/insta-kb.local
+sudo fail2ban-regex /var/log/nginx/insta-kb.access.log /etc/fail2ban/filter.d/insta-kb.conf | grep -E '^Lines|matched'
+sudo fail2ban-client -t && sudo systemctl restart fail2ban
+sudo fail2ban-client status insta-kb-mcp                         # Currently banned: 0
+```
+
+**Esperado:** o `fail2ban-regex` conta como falha só os 401/429 dos seus
+testes; `Config ok`; o jail aparece. Desbanir: `sudo fail2ban-client set insta-kb-mcp unbanip <ip>`.
+**Desfazer:** `sudo rm /etc/fail2ban/jail.d/insta-kb.local /etc/fail2ban/filter.d/insta-kb.conf && sudo systemctl restart fail2ban`.
+
+### 3B.11 Rollback completo da Fase 3B
+
+Volta ao desenho da etapa 2 (tudo atrás da Cloudflare; o Muse volta a
+levar 403 do Bot Fight Mode).
+
+```bash
+# 🌐 Cloudflare: registro insta-kb de volta para laranja (proxied)
+# ☁️
+sudo ufw delete allow proto tcp to any port 443                 # 443 volta a ser só Cloudflare
+sudo tar -C /etc -xzf "$IKB/state/nginx-antes-3b.tgz"           # vhosts como antes do 3B.3
+sudo rm -f /etc/nginx/sites-enabled/origem-cloudflare.conf /etc/nginx/sites-available/origem-cloudflare.conf \
+  /etc/nginx/snippets/somente-cloudflare.conf
+sudo nginx -t && sudo systemctl reload nginx
+# se o 3B.10 foi feito:
+sudo rm -f /etc/fail2ban/jail.d/insta-kb.local /etc/fail2ban/filter.d/insta-kb.conf && sudo systemctl restart fail2ban
+```
+
+A ordem importa: **primeiro** fechar o ufw, depois restaurar o Nginx (assim
+os outros sites nunca ficam abertos sem o snippet).
+
+**Gate 3B:** `server: nginx` e IP real no log do insta-kb; 401 sem token;
+404 fora de `/mcp` e `/healthz`; 429 em rajada; outro site pelo IP direto =
+conexão fechada; checagem autenticada ok; renovação em ensaio ok; Muse com
+`tools/list` = 2 tools.
+
+---
+
 ## Checagem autenticada (curl)
 
 Verifica o MCP como o Muse faria: abre a sessão com o token, lista as tools e
@@ -496,8 +860,10 @@ curl pelo stdin (`-H @-`), então não aparece na lista de processos nem no
 histórico do shell. A saída mostra só nomes, `ok` e `mode`.
 
 ```bash
-MCP_URL=http://127.0.0.1:8849/mcp     # Fase 3: https://insta-kb.leodg.dev/mcp
+MCP_URL=http://127.0.0.1:8849/mcp     # de fora: https://insta-kb.leodg.dev/mcp
 read -rsp 'Token do MCP: ' T; echo
+echo "tamanho: ${#T}"                        # 64; 0 = o colar falhou (use Ctrl+Shift+V)
+printf '%s' "$T" | sha256sum | cut -c1-8     # = início do MCP_AUTH_TOKEN_SHA256 da VPS
 AUTH="Authorization: Bearer $T"; unset T
 J='Content-Type: application/json'; A='Accept: application/json, text/event-stream'
 SID=$(printf '%s\n' "$AUTH" | curl -s -D - -o /dev/null -H @- -H "$J" -H "$A" -X POST "$MCP_URL" \
@@ -511,6 +877,10 @@ mcp '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"knowledge_s
   | grep -o '"ok":[a-z]*\|"mode":"[a-z]*"' | sort -u
 unset AUTH SID; unset -f mcp
 ```
+
+Se a sessão vier vazia: `e3b0c442` no hash = token vazio; outro valor
+diferente do da VPS = token errado (gere um novo pelo 2A.6, troque o hash no
+`app.env` e rode `ikb up -d --force-recreate mcp`).
 
 **Esperado:** `sessão: ok`; exatamente `"name":"kb_list_documents"` e
 `"name":"knowledge_search"`; `"mode":"hybrid"` e `"ok":true`.
@@ -562,7 +932,7 @@ token antigo deixa de valer na hora.
 
 ```bash
 ikb down                                   # MCP fora do ar; o Nginx devolve 502
-sudo rm /etc/nginx/conf.d/insta-kb.conf && sudo nginx -t && sudo systemctl reload nginx
+sudo rm /etc/nginx/sites-enabled/insta-kb.conf && sudo nginx -t && sudo systemctl reload nginx
 ```
 
 ## v2 — Worker de processamento (Workers AI)
