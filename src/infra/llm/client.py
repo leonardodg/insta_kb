@@ -16,6 +16,7 @@ import logging
 import re
 import unicodedata
 from collections.abc import Callable
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +43,41 @@ LLM_TIMEOUT = settings.LLM_TIMEOUT
 # nothing else needs the GPU.
 OLLAMA_KEEP_ALIVE = settings.OLLAMA_KEEP_ALIVE
 EMBED_TIMEOUT = settings.EMBED_TIMEOUT
+# v2 (Workers AI): fallback, raciocínio por modelo, visão e teto de saída.
+LLM_FALLBACK_MODEL = settings.LLM_FALLBACK_MODEL
+LLM_THINKING = settings.LLM_THINKING
+LLM_FALLBACK_THINKING = settings.LLM_FALLBACK_THINKING
+LLM_MAX_OUTPUT_TOKENS = settings.LLM_MAX_OUTPUT_TOKENS
+VISION_PROVIDER = settings.VISION_PROVIDER
+WAI_VISION_MODEL = settings.VISION_MODEL
+
+# Modelo que REALMENTE respondeu a última geração (com fallback, pode não ser
+# o pedido) -- é o que vai para `documents.llm_model`.
+_last_model: ContextVar[str | None] = ContextVar("llm_last_model", default=None)
+# Rajada: o worker liga quando a fila está grande; o fallback vira o primeiro.
+_burst: ContextVar[bool] = ContextVar("llm_burst", default=False)
+
+
+def set_burst(on: bool) -> None:
+    _burst.set(on)
+
+
+def default_model() -> str:
+    """Primeiro modelo a tentar: o fallback em rajada (workers_ai), senão o
+    principal."""
+    if LLM_PROVIDER == "workers_ai" and _burst.get() and LLM_FALLBACK_MODEL:
+        return LLM_FALLBACK_MODEL
+    return LLM_MODEL
+
+
+def alternate_model(model: str) -> str | None:
+    """O outro modelo do par principal/fallback (None se não houver)."""
+    if not LLM_FALLBACK_MODEL:
+        return None
+    if model == LLM_FALLBACK_MODEL:
+        return LLM_MODEL if LLM_MODEL != LLM_FALLBACK_MODEL else None
+    return LLM_FALLBACK_MODEL
+
 
 # **A janela de contexto tem de ser declarada.** Sem `num_ctx`, o Ollama usa o
 # padrão dele -- medido em 2026-08-19: 2048 tokens, num modelo que suporta
@@ -276,12 +312,51 @@ def _openai_compatible_generate(prompt: str, model: str, *, force_json: bool) ->
     return resp.json()["choices"][0]["message"]["content"]
 
 
+def _thinking_for(model: str) -> bool:
+    return LLM_FALLBACK_THINKING if model == LLM_FALLBACK_MODEL else LLM_THINKING
+
+
+def _workers_ai_generate(prompt: str, model: str, *, force_json: bool) -> str:
+    """Workers AI com troca de modelo: se `model` falhar (erro transitório
+    esgotado, 5xx, resposta inválida), tenta o outro do par. Credencial
+    recusada e quota esgotada NÃO trocam de modelo -- são da conta, o outro
+    falharia igual."""
+    from infra.llm import workers_ai  # noqa: PLC0415 -- só a nuvem precisa
+
+    candidates = [model]
+    other = alternate_model(model)
+    if other:
+        candidates.append(other)
+    last_error: Exception | None = None
+    for candidate in candidates:
+        try:
+            result = workers_ai.chat_completion(
+                workers_ai.ChatRequest(
+                    model=candidate,
+                    messages=_build_messages(prompt, force_json=force_json),
+                    max_tokens=LLM_MAX_OUTPUT_TOKENS,
+                    json_mode=force_json,
+                    thinking=_thinking_for(candidate),
+                )
+            )
+        except workers_ai.WorkersAIAuthError, workers_ai.WorkersAIQuotaError:
+            raise
+        except workers_ai.WorkersAIError as exc:
+            logger.warning("modelo %s falhou (%s); tentando o próximo", candidate, exc)
+            last_error = exc
+            continue
+        _last_model.set(candidate)
+        return result.content
+    raise RuntimeError(f"todos os modelos falharam: {last_error}")
+
+
 # SOLID audit #1 (F3): o ÚNICO ponto que decide qual gerador cada provedor
 # usa. Adicionar um provedor é 1 linha aqui — os dois dispatchers
 # (_generate_raw_with_retries e chat) resolvem por este dicionário.
 PROVIDERS: dict[str, Callable[..., str]] = {
     "ollama": _ollama_generate,
     "openai-compatible": _openai_compatible_generate,
+    "workers_ai": _workers_ai_generate,
 }
 
 
@@ -433,8 +508,12 @@ def _generate_raw_with_retries(
 
     raw = ""
     parsed: dict[str, Any] | None = None
+    # Workers AI: a 2a tentativa vai para o OUTRO modelo do par -- se o
+    # principal devolveu JSON ruim, repetir o mesmo sorteio no mesmo modelo
+    # é menos provável de resolver que perguntar ao fallback.
+    segundo = (alternate_model(model) if provider == "workers_ai" else None) or model
     for tentativa in (1, 2):
-        raw = generator(prompt, model, force_json=True)
+        raw = generator(prompt, model if tentativa == 1 else segundo, force_json=True)
         try:
             candidato = parse_llm_json(raw)
         except Exception as exc:
@@ -485,7 +564,8 @@ def generate_structured(
     Categoria/tipo/tags não vêm mais daqui -- ver `build_summary_prompt`.
     """
     provider = provider or LLM_PROVIDER
-    model = model or LLM_MODEL
+    model = model or default_model()
+    _last_model.set(None)
 
     # Se algo tem de ser cortado, que seja O MATERIAL, aqui, e com registro.
     # Deixar para o Ollama significa perder as REGRAS (ele descarta pela frente)
@@ -549,7 +629,7 @@ def generate_structured(
         return {
             "ok": True,
             "provider": provider,
-            "model": model,
+            "model": _last_model.get() or model,
             "codigo_removido": removidos,
             **parsed,
         }
@@ -580,10 +660,20 @@ def embed(text: str, *, model: str | None = None) -> list[float]:
     return resp.json()["embedding"]
 
 
+def generate_json(prompt: str) -> dict[str, Any]:
+    """Uma resposta JSON livre (sem o esquema do resumo) pelo provider
+    configurado -- usada pela classificação quando CLASSIFIER_PROVIDER=llm.
+    Levanta em falha; quem chama decide o que fazer."""
+    generator = PROVIDERS.get(LLM_PROVIDER)
+    if generator is None:
+        raise RuntimeError(f"Unknown LLM_PROVIDER: {LLM_PROVIDER}")
+    return parse_llm_json(generator(prompt, default_model(), force_json=True))
+
+
 def chat(prompt: str, *, provider: str | None = None, model: str | None = None) -> str:
     """Free-text completion (no forced JSON) — used for RAG answers."""
     provider = provider or LLM_PROVIDER
-    model = model or LLM_MODEL
+    model = model or default_model()
     generator = PROVIDERS.get(provider)
     if generator is None:
         raise RuntimeError(f"Unknown LLM_PROVIDER: {provider}")
@@ -721,13 +811,78 @@ def imagem_para_b64(image_path: str) -> str:
         return base64.b64encode(dados).decode("ascii")
 
 
+_MIME_BY_B64_PREFIX = (
+    ("iVBOR", "image/png"),
+    ("R0lGOD", "image/gif"),
+    ("Qk", "image/bmp"),
+)
+
+
+def _data_uri(b64: str) -> str:
+    mime = next((m for p, m in _MIME_BY_B64_PREFIX if b64.startswith(p)), "image/jpeg")
+    return f"data:{mime};base64,{b64}"
+
+
+def _workers_ai_vision(
+    prompt: str, b64: str, *, max_tokens: int, temperature: float
+) -> str:
+    """Uma imagem + instrução no Workers AI (VISION_MODEL). Levanta em falha."""
+    from infra.llm import workers_ai  # noqa: PLC0415
+
+    result = workers_ai.chat_completion(
+        workers_ai.ChatRequest(
+            model=WAI_VISION_MODEL,
+            messages=[
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": prompt},
+                        {"type": "image_url", "image_url": {"url": _data_uri(b64)}},
+                    ],
+                }
+            ],
+            max_tokens=max_tokens,
+            temperature=temperature,
+            thinking=_thinking_for(WAI_VISION_MODEL),
+            kind="vision",
+        )
+    )
+    return result.content.strip()
+
+
+def _describe_image_wai(b64: str) -> dict[str, Any]:
+    try:
+        raw = _workers_ai_vision(
+            build_vision_prompt(), b64, max_tokens=1024, temperature=0.2
+        )
+    except Exception as e:
+        return {"ok": False, "error": f"vision failed: {e}"}
+    if not raw:
+        return {"ok": False, "error": "vision returned empty text"}
+    text = parse_vision_reply(raw)["conteudo_principal"]
+    return {"ok": True, "text": text, "conteudo_principal": text}
+
+
+def _read_screen_wai(b64: str) -> dict[str, Any]:
+    try:
+        raw = _workers_ai_vision(SCREEN_PROMPT, b64, max_tokens=2048, temperature=0.0)
+    except Exception as e:
+        return {"ok": False, "error": f"screen read failed: {e}"}
+    if not raw or raw.upper().startswith("VAZIO"):
+        return {"ok": True, "text": ""}
+    return {"ok": True, "text": raw}
+
+
 def describe_image(image_path: str, *, model: str | None = None) -> dict[str, Any]:
-    """Describe an image with a local vision LLM via Ollama /api/generate."""
+    """Describe an image with a vision LLM: Ollama local (default) or Workers
+    AI (VISION_PROVIDER=workers_ai)."""
     model = model or VISION_MODEL
     try:
         b64 = imagem_para_b64(image_path)
     except OSError as e:
         return {"ok": False, "error": f"read image failed: {e}"}
+    if VISION_PROVIDER == "workers_ai":
+        return _describe_image_wai(b64)
 
     payload = {
         "model": model,
@@ -785,6 +940,8 @@ def read_screen(image_path: str, *, model: str | None = None) -> dict[str, Any]:
         b64 = imagem_para_b64(image_path)
     except OSError as e:
         return {"ok": False, "error": f"read image failed: {e}"}
+    if VISION_PROVIDER == "workers_ai":
+        return _read_screen_wai(b64)
 
     payload = {
         "model": model,
