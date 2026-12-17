@@ -499,15 +499,21 @@ def test_search_delegates_to_db(monkeypatch: pytest.MonkeyPatch):
     session = FakeSession()
     monkeypatch.setattr(knowledge.db, "get_session", lambda: session)
 
-    def _search_documents(
-        sess: Any, query: str, embed_fn: Any, top_k: int
-    ) -> list[dict[str, Any]]:
-        return [{"document_id": 1, "snippets": ["x"]}]
+    seen: dict[str, Any] = {}
 
-    monkeypatch.setattr(knowledge.db, "search_documents", _search_documents)
+    def _search_documents_mode(
+        sess: Any, query: str, embed_fn: Any, top_k: int, embedding_model: str
+    ) -> tuple[list[dict[str, Any]], str]:
+        seen["embedding_model"] = embedding_model
+        return [{"document_id": 1, "snippets": ["x"]}], "fts"
+
+    monkeypatch.setattr(knowledge.db, "search_documents_mode", _search_documents_mode)
     result = knowledge.search("python")
     assert result["ok"] is True
     assert result["results"][0]["document_id"] == 1
+    assert result.get("mode") == "fts"
+    # A busca sempre filtra pelos vetores do modelo configurado.
+    assert seen["embedding_model"] == query.llm.EMBEDDING_MODEL
     assert session.closed is True
 
 
@@ -518,10 +524,12 @@ def test_search_db_failure_returns_ok_false_not_raise(monkeypatch: pytest.Monkey
     session = FakeSession()
     monkeypatch.setattr(knowledge.db, "get_session", lambda: session)
 
-    def boom(sess: Any, query: str, embed_fn: Any, top_k: int) -> Any:
+    def boom(
+        sess: Any, query: str, embed_fn: Any, top_k: int, embedding_model: str
+    ) -> Any:
         raise RuntimeError("db down")
 
-    monkeypatch.setattr(knowledge.db, "search_documents", boom)
+    monkeypatch.setattr(knowledge.db, "search_documents_mode", boom)
     result = knowledge.search("python")
     assert result["ok"] is False
     assert "db down" in result["error"]
@@ -705,3 +713,30 @@ def test_export_documents_missing_id_reported_without_aborting(
     result = knowledge.export_documents([999])
     assert result["ok"] is True
     assert result["files"] == [{"id": 999, "ok": False, "error": "not found"}]
+
+
+def test_reindex_calcula_vetor_com_o_mesmo_modelo_do_rotulo(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # Regressão: o rótulo gravado vinha do parâmetro, mas o vetor era
+    # calculado com o EMBEDDING_MODEL padrão.
+    session = FakeSession()
+    monkeypatch.setattr(knowledge.db, "get_session", lambda: session)
+    embedded_with: list[str | None] = []
+
+    def fake_embed(text: str, *, model: str | None = None) -> list[float]:
+        embedded_with.append(model)
+        return [0.0]
+
+    def fake_reindex_all(sess: Any, embed_fn: Any, embedding_model: str) -> int:
+        embed_fn("trecho")
+        assert embedding_model == "outro-modelo"
+        return 1
+
+    monkeypatch.setattr(query.llm, "embed", fake_embed)
+    monkeypatch.setattr(knowledge.db, "reindex_all", fake_reindex_all)
+    assert knowledge.reindex(embedding_model="outro-modelo") == {
+        "ok": True,
+        "documents_reindexed": 1,
+    }
+    assert embedded_with == ["outro-modelo"]
