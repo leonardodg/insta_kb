@@ -515,7 +515,8 @@ curl -s -o /dev/null -w '%{http_code}\n' -X POST $U/mcp \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"curl","version":"0"}}}'
 # esperado: 401
 curl -sI http://insta-kb.leodg.dev/healthz | head -1            # 301
-# abuso: 40 requisições rápidas -> a partir de ~21 vem 429
+# abuso: 40 requisições rápidas no /healthz (burst 5) -> a partir da ~7ª vem 429,
+# com um 200 a cada ~1 s (taxa de 60/min). No /mcp o burst é 20.
 for i in $(seq 1 40); do curl -s -o /dev/null -w '%{http_code} ' $U/healthz; done; echo
 ```
 
