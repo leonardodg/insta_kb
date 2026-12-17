@@ -26,6 +26,23 @@ class Settings(BaseSettings):
     MCP_HOST: str = "0.0.0.0"  # nosec B104
     MCP_PORT: int = 8099
 
+    # -- Perfil do MCP --
+    # "full": todas as tools (dev local, sem auth -- só escuta em loopback).
+    # "public": servidor separado com SÓ knowledge_search e kb_list_documents,
+    # Bearer obrigatório (mcp_server.public). É o perfil da Oracle/Muse.
+    MCP_PROFILE: str = "full"
+    # SHA-256 (hex minúsculo) dos tokens aceitos, separados por vírgula --
+    # mais de um só durante rotação. Nunca o token em claro.
+    MCP_AUTH_TOKEN_SHA256: str = ""
+    MCP_PUBLIC_MAX_TOP_K: int = 10
+    MCP_PUBLIC_MAX_QUERY_CHARS: int = 500
+    MCP_PUBLIC_SNIPPET_CHARS: int = 700
+    MCP_PUBLIC_LIST_MAX: int = 20
+    # Chamadas de tool por minuto, por token (o Muse não tem IP fixo, então o
+    # limite por IP do Nginx é só anti-abuso; este protege contra um token
+    # válido -- ou vazado -- martelando a busca).
+    MCP_PUBLIC_RATE_PER_MIN: int = 30
+
     API_HOST: str = "0.0.0.0"  # nosec B104 -- same reasoning as MCP_HOST above
     API_PORT: int = 8085
 
@@ -78,6 +95,20 @@ class Settings(BaseSettings):
     VISION_NUM_CTX: int = 4096
     OLLAMA_VISION_MODEL: str = "qwen2.5vl:7b"
 
+    # -- Embeddings: provider --
+    # "ollama" (dev local, EMBEDDING_MODEL = nome do modelo no Ollama) ou
+    # "workers_ai" (Oracle, EMBEDDING_MODEL = id @cf/... vindo do ambiente).
+    EMBEDDING_PROVIDER: str = "ollama"
+
+    # -- Cloudflare Workers AI --
+    # Sem default para conta/token: obrigatórios só quando algum provider é
+    # "workers_ai" (ver workers_ai_config_errors). Token nunca é logado.
+    WORKERS_AI_ACCOUNT_ID: str = ""
+    WORKERS_AI_API_TOKEN: str = ""
+    WORKERS_AI_BASE_URL: str = "https://api.cloudflare.com/client/v4"
+    WORKERS_AI_EMBED_TIMEOUT: float = 15.0
+    WORKERS_AI_MAX_RETRIES: int = 2
+
     # -- Ollama systemone / decision models (infra/llm/systemone) --
     # Sem URL própria: é o MESMO servidor Ollama de OLLAMA_URL (endpoint
     # diferente, /v1/systemone em vez de /api/generate) -- uma settings
@@ -128,6 +159,42 @@ class Settings(BaseSettings):
         # `extra_forbidden` for every key this class doesn't declare.
         extra="ignore",
     )
+
+
+_SHA256_HEX_LEN = 64
+_HEX = frozenset("0123456789abcdef")
+
+
+def parse_token_hashes(raw: str) -> tuple[str, ...]:
+    """Lista de hashes SHA-256 de `MCP_AUTH_TOKEN_SHA256`.
+
+    Falha alto (ValueError) em qualquer entrada que não seja 64 hex
+    minúsculos: um hash malformado silenciosamente ignorado deixaria o
+    operador achando que rotacionou o token quando não rotacionou. A
+    mensagem nunca ecoa o valor recebido -- pode ser um token colado por
+    engano no lugar do hash.
+    """
+    hashes = tuple(h.strip() for h in raw.split(",") if h.strip())
+    for position, h in enumerate(hashes, start=1):
+        if len(h) != _SHA256_HEX_LEN or not set(h) <= _HEX:
+            raise ValueError(
+                f"MCP_AUTH_TOKEN_SHA256: entrada {position} não é um SHA-256 "
+                "hex minúsculo de 64 caracteres"
+            )
+    return hashes
+
+
+def workers_ai_config_errors(cfg: Settings) -> list[str]:
+    """Nomes das settings que faltam para o provider workers_ai (vazio = ok).
+
+    Só os NOMES -- nunca os valores."""
+    if cfg.EMBEDDING_PROVIDER != "workers_ai":
+        return []
+    return [
+        name
+        for name in ("WORKERS_AI_ACCOUNT_ID", "WORKERS_AI_API_TOKEN")
+        if not getattr(cfg, name)
+    ]
 
 
 settings = Settings(PROJECT_ROOT="/app")
