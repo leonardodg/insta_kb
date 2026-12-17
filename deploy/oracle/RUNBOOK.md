@@ -46,6 +46,16 @@ alias ikb='docker compose -p insta_kb -f "$IKB/compose.yml" --env-file "$IKB/sta
 O arquivo enviado no 2A.2 chama `compose.yml`; mantenha esse nome (o alias
 depende dele).
 
+**Armadilha:** variável **exportada na sessão** ganha do `--env-file`. Um
+`IMAGE_TAG`/`WORKER_IMAGE_TAG` antigo no shell faz o compose subir a versão
+antiga mesmo com o `state/current.env` certo (e o `--force-recreate` não
+resolve). As versões vivem **só** no arquivo:
+
+```bash
+unset IMAGE_TAG WORKER_IMAGE_TAG
+ikb --profile worker config | grep 'image:'      # confira a tag antes de subir
+```
+
 ---
 
 ## Fase 2A — Oracle só para busca (sem porta pública)
@@ -1023,16 +1033,34 @@ image** da `main`.
 
 ☁️
 
+🖥️ Os modelos da v2 (o `compose.yml` da v1 **não** tem o serviço `worker`:
+o erro é `no such service: worker`):
+
+```bash
+scp deploy/oracle/compose.yml deploy/oracle/worker.env.example deploy/oracle/ig.env.example ubuntu@<host-da-vps>:insta-kb/
+scp deploy/oracle/sql/03_worker_role.sql deploy/oracle/sql/98_rollback_worker.sql ubuntu@<host-da-vps>:insta-kb/sql/
+scp -r deploy/oracle/systemd ubuntu@<host-da-vps>:insta-kb/
+```
+
+(Antes, na VPS: `cp "$IKB/compose.yml" "$IKB/compose.yml.v1"`.)
+
+☁️ Confira `echo "[$MQ_NETWORK]"` (não pode sair `[]`) e rode **uma vez**
+(o `printf` acrescenta linhas; repetir duplica):
+
 ```bash
 cd "$IKB" && cp state/current.env state/previous.env
+unset IMAGE_TAG WORKER_IMAGE_TAG
 sed -i "s/^IMAGE_TAG=.*/IMAGE_TAG=sha-<commit>/" state/current.env
+sed -i '/^WORKER_IMAGE_TAG=/d; /^MQ_NETWORK=/d' state/current.env
 printf 'WORKER_IMAGE_TAG=worker-sha-<commit>\nMQ_NETWORK=%s\n' "$MQ_NETWORK" >> state/current.env
 cat state/current.env
-ikb --profile worker config --quiet && echo "COMPOSE OK"
+ikb --profile worker config | grep 'image:'
 ikb pull mcp && ikb --profile worker pull worker
 ```
 
-**Esperado:** `COMPOSE OK`; as duas imagens `arm64` baixadas.
+**Esperado:** 4 linhas no `current.env`; as linhas `image:` com o commit
+novo; as duas imagens `arm64` baixadas. O MCP é recriado com a mesma versão
+no v2.6 (depois da migration).
 **Desfazer:** `cp state/previous.env state/current.env`.
 
 ### v2.4 Migration e role do worker
@@ -1090,11 +1118,13 @@ diz qual; confira o ID no v2.1). O token nunca é impresso.
 Subir:
 
 ```bash
+ikb up -d mcp                                   # MCP na mesma versão do worker
 ikb --profile worker up -d worker
+docker inspect -f '{{.Config.Image}}' insta-kb-mcp insta-kb-worker   # as duas com o commit novo
 ikb logs --tail 30 worker
 ```
 
-**Esperado:** no log, a conexão à fila e nenhum `ERROR`. Com a fila vazia
+**Esperado:** no log, `ig-worker consuming ig.saved` e nenhum `ERROR`. Com a fila vazia
 o worker só espera. Se faltar configuração ele sai com código 2 e o log
 lista os nomes.
 **Desfazer:** `ikb --profile worker stop worker && ikb --profile worker rm -f worker`.
@@ -1104,7 +1134,7 @@ lista os nomes.
 ☁️
 
 ```bash
-ikb --profile admin run --rm admin python -m app usage
+ikb --profile worker run --rm --no-deps worker python -m app usage   # lê o worker.env: mostra o budget real
 ikb logs --since 1h worker | grep -E 'budget|quota|fallback' || echo "sem eventos"
 ```
 
@@ -1146,7 +1176,8 @@ modelos (2A.2) e ☁️:
 
 ```bash
 sudo install -m 644 "$IKB/systemd/insta-kb-sync.service" "$IKB/systemd/insta-kb-sync.timer" /etc/systemd/system/
-sudo sed -i "s/<usuario-do-deploy>/$USER/" /etc/systemd/system/insta-kb-sync.service
+sudo sed -i "s/<usuario-do-deploy>/$USER/; s#<pasta-do-projeto>#$IKB#g" /etc/systemd/system/insta-kb-sync.service
+grep -E "^(User|WorkingDirectory|ExecStart)=" /etc/systemd/system/insta-kb-sync.service   # sem <...>; caminhos = $IKB
 sudo systemd-analyze verify /etc/systemd/system/insta-kb-sync.timer
 sudo systemctl daemon-reload && sudo systemctl enable --now insta-kb-sync.timer
 systemctl list-timers insta-kb-sync.timer

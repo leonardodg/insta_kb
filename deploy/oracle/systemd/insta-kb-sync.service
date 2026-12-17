@@ -11,9 +11,9 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-# Usuário do deploy (dono de /opt/insta-kb, no grupo docker). Ajuste.
+# Usuário do deploy (dono de <pasta-do-projeto>, no grupo docker). Ajuste.
 User=<usuario-do-deploy>
-WorkingDirectory=/opt/insta-kb
-ExecStart=/usr/bin/docker compose -p insta_kb -f /opt/insta-kb/compose.yml --env-file /opt/insta-kb/state/current.env --profile ig run --rm --no-deps sync --apply
+WorkingDirectory=<pasta-do-projeto>
+ExecStart=/usr/bin/docker compose -p insta_kb -f <pasta-do-projeto>/compose.yml --env-file <pasta-do-projeto>/state/current.env --profile ig run --rm --no-deps sync --apply
 TimeoutStartSec=30min
 NoNewPrivileges=true
