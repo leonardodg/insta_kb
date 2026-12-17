@@ -162,14 +162,30 @@ docker exec -i "$PG_CONTAINER" psql -U "$PG_SUPER" -d postgres -v ON_ERROR_STOP=
 
 Senhas: gere **duas** com `openssl rand -hex 32` (só `0-9a-f`, nada a
 escapar na URL) e guarde no gerenciador de senhas. Defina-as pelo prompt do
-`\password` (não ecoa; o psql envia só o hash SCRAM):
+`\password` (não ecoa; o psql envia só o hash SCRAM).
+
+**Não cole este passo como bloco.** Primeiro abra o psql (só esta linha):
 
 ```bash
 docker exec -it "$PG_CONTAINER" psql -U "$PG_SUPER" -d postgres
-# dentro do psql:
+```
+
+Com o prompt `postgres=#` na tela, digite **uma linha por vez** e espere o
+psql pedir a senha (`Enter new password for user "insta_kb":` e depois
+`Enter it again:`) antes da próxima:
+
+```text
 \password insta_kb
 \password insta_kb_ro
 \q
+```
+
+Confira (mostra só se a senha existe, nunca o valor):
+
+```bash
+docker exec "$PG_CONTAINER" psql -U "$PG_SUPER" -d postgres -Atc \
+  "select rolname, rolpassword is not null from pg_authid where rolname like 'insta_kb%' order by 1"
+# esperado: insta_kb|t  e  insta_kb_ro|t
 ```
 
 **Esperado:** `CREATE ROLE` ×2, `ALTER ROLE` ×3, `CREATE DATABASE`,
