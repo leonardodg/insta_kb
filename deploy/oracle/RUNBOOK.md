@@ -248,13 +248,19 @@ Depois de conferido: `rm /tmp/insta_kb.dump` (o original segue no Alienware e no
 **Por quê:** a imagem não tem nenhum segredo; eles entram como variáveis de
 ambiente lidas de arquivos com modo 600 que só existem na VPS.
 
-**Token do Muse** 🖥️ (no Alienware, sem gravar no histórico):
+**Token do Muse** 🖥️ (no Alienware). O token nasce numa variável e nunca
+passa por um prompt invisível (colar ali falha sem aviso e gera o hash de
+outra coisa):
 
 ```bash
-openssl rand -hex 32            # copie para o gerenciador de senhas e para o Muse (Fase 4)
-read -rs T && printf %s "$T" | sha256sum | cut -d' ' -f1; unset T
-# cole o token no prompt invisível; a saída é o HASH (pode ir para a VPS)
+T=$(openssl rand -hex 32)
+printf '%s' "$T" | wl-copy                        # cole no gerenciador de senhas (Muse usa na Fase 4)
+printf '%s' "$T" | sha256sum | cut -d' ' -f1      # HASH: é ele que vai para o app.env
+wl-copy --clear; unset T
 ```
+
+Conferência na VPS depois de subir o MCP:
+`docker exec insta-kb-mcp printenv MCP_AUTH_TOKEN_SHA256 | cut -c1-8` = início do hash.
 
 **Token de produção do Workers AI** 🌐 (Cloudflare → *My Profile → API
 Tokens → Create Token*, template **Workers AI**):
@@ -552,6 +558,8 @@ histórico do shell. A saída mostra só nomes, `ok` e `mode`.
 ```bash
 MCP_URL=http://127.0.0.1:8849/mcp     # Fase 3: https://insta-kb.leodg.dev/mcp
 read -rsp 'Token do MCP: ' T; echo
+echo "tamanho: ${#T}"                        # 64; 0 = o colar falhou (use Ctrl+Shift+V)
+printf '%s' "$T" | sha256sum | cut -c1-8     # = início do MCP_AUTH_TOKEN_SHA256 da VPS
 AUTH="Authorization: Bearer $T"; unset T
 J='Content-Type: application/json'; A='Accept: application/json, text/event-stream'
 SID=$(printf '%s\n' "$AUTH" | curl -s -D - -o /dev/null -H @- -H "$J" -H "$A" -X POST "$MCP_URL" \
@@ -565,6 +573,10 @@ mcp '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"knowledge_s
   | grep -o '"ok":[a-z]*\|"mode":"[a-z]*"' | sort -u
 unset AUTH SID; unset -f mcp
 ```
+
+Se a sessão vier vazia: `e3b0c442` no hash = token vazio; outro valor
+diferente do da VPS = token errado (gere um novo pelo 2A.6, troque o hash no
+`app.env` e rode `ikb up -d --force-recreate mcp`).
 
 **Esperado:** `sessão: ok`; exatamente `"name":"kb_list_documents"` e
 `"name":"knowledge_search"`; `"mode":"hybrid"` e `"ok":true`.
