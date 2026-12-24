@@ -42,7 +42,7 @@ local-gpu = [
     # decode_audio(): 15.1.0/17.1.0/18.0.0/18.1.0 pass; 19.0.0/19.0.1
     # raise TypeError. 18.1.0 = newest release that works. Found live
     # against the real ig-worker, 2026-10-07 -- see docs/HANDOFF.md.
-    "av==18.1.1",
+    "av==19.1.0",
 ]
 
 [project.scripts]
